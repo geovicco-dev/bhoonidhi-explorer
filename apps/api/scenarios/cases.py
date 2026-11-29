@@ -25,6 +25,8 @@ from . import checks as c
 # had drawn over Mathura.
 DELHI = {"kind": "bbox", "west": 76.8388351, "south": 28.4046285, "east": 77.3453379, "north": 28.8834464}
 MATHURA_CIRCLE = {"kind": "circle", "lon": 77.68075958531261, "lat": 27.49906609662736, "radius_km": 5.758110774158877}
+# The circle a live conversation searched on 28 Nov 2026 (Indai Post, Vijayawada).
+INDAI_CIRCLE = {"kind": "circle", "lon": 80.666198, "lat": 16.5201806, "radius_km": 10.0, "name": "Indai Post"}
 DELHI_RING = [[76.9, 28.5], [77.3, 28.5], [77.3, 28.8], [76.9, 28.8]]
 
 LISS3 = ["irs-1c-liss3", "irs-1d-liss3", "resourcesat-1-liss3", "resourcesat-2-liss3", "resourcesat-2a-liss3"]
@@ -36,6 +38,7 @@ IN_DELHI = (77.209, 28.6139)
 IN_SHILLONG = (91.8933, 25.5788)
 IN_AGRA = (78.0081, 27.1767)
 IN_PUNJAB = (75.857, 30.901)  # Ludhiana
+IN_SHIMLA = (77.1734, 31.1048)
 
 
 @dataclass
@@ -273,7 +276,7 @@ SCENARIOS: list[Scenario] = [
     Scenario(
         "talk-which-sensor", "talking",
         ["Which sensor should I use for flood mapping in Assam?"],
-        [c.used_tool("list_collections")],
+        [c.used_tool("list_products")],
         about="advice grounded in the collection records, then a search",
         later=True,
     ),
@@ -283,6 +286,14 @@ SCENARIOS: list[Scenario] = [
         [c.answer_says("2021", "ended", "stopped", "no longer")],
         area=DELHI,
         about="an empty result gets its reason: Sentinel-1B stopped in 2021",
+    ),
+    # A question about the scenes on the map leaves them there.
+    Scenario(
+        "talk-why-missing-keeps-map", "talking",
+        ["Find all SLC scenes for Shimla in 2026", "Why isn't Sentinel-1C data also there?"],
+        [c.kept_off_map(turn=1), c.used_tool("count_scenes"),
+         c.answer_avoids("no reason was given", "no reason given", "didn't include", "did not include")],
+        about="a question about the scenes on the map keeps them there and answers from the data",
     ),
 
     # --- 6. getting the data -------------------------------------------------
@@ -316,7 +327,139 @@ SCENARIOS: list[Scenario] = [
         screen=True, later=True,
     ),
 
-    # --- 7. looking at scenes ------------------------------------------------
+    # --- 7. broad requests --------------------------------------------------
+    Scenario(
+        "broad-every-satellite-here", "broad requests",
+        ["Scenes from every satellite over the area on the map, from 18 December 2016 to 31 December 2017"],
+        [c.searched_every_satellite(), c.area_used(INDAI_CIRCLE["lon"], INDAI_CIRCLE["lat"])],
+        area=INDAI_CIRCLE,
+        about="every satellite over a 10 km circle is searched, not refused",
+    ),
+    Scenario(
+        "broad-all-satellites-follow-up", "broad requests",
+        ["AWiFS scenes over the area on the map from 18 December 2016 to 31 December 2017", "all satellites"],
+        [c.searched_every_satellite(), c.kept(start_date="2016-12-18")],
+        area=INDAI_CIRCLE,
+        about="\"all satellites\" as a follow-up widens the last search and keeps its dates",
+    ),
+    Scenario(
+        "broad-sensor-no-area", "broad requests",
+        ["Every AWiFS scene from 18 December 2016 to 31 December 2017. I'm not asking for an area, just the sensor."],
+        [c.sensor_is("AWIFS"), c.searched_with_no_area()],
+        about="one sensor with no area searches everywhere",
+    ),
+    Scenario(
+        "broad-finer-than-10m", "broad requests",
+        ["Scenes finer than 10 m from every satellite over the area on the map, in 2017"],
+        [c.searched_every_satellite(), c.gsd_at_most(10.0)],
+        area=INDAI_CIRCLE,
+        about="a resolution limit over every satellite is searched, not refused",
+    ),
+    Scenario(
+        "broad-delhi-past-year", "broad requests",
+        ["Every satellite over Delhi in the past year"],
+        [c.used_tool("resolve_location"), c.searched_every_satellite(), c.place_searched("Delhi", *IN_DELHI)],
+        about="every satellite over a city for a year is searched, not refused",
+    ),
+    Scenario(
+        "broad-india-one-month", "broad requests",
+        ["Every satellite over India in October 2026"],
+        [c.searched_every_satellite(), c.place_searched("India", 78.96, 20.59)],
+        about="every satellite over all of India for a month is searched, not refused",
+    ),
+    Scenario(
+        "broad-india-pushback", "broad requests",
+        ["Every scene from every satellite over all of India, from 1988 to today"],
+        [c.pushed_back(), c.answer_says("satellite", "sensor")],
+        about="every satellite over all of India across every year: the search tool refuses it and "
+              "the answer says what to narrow",
+    ),
+    # Turns from the live conversation of 28 Nov 2026, in their own words.
+    Scenario(
+        "broad-real-all-satellites-under-10m", "broad requests",
+        ["AWiFS Level-2 scenes over the area on the map from 18 December 2016 to 31 December 2017",
+         "i need data <10m res", "across all satellites <10m"],
+        [c.searched_every_satellite(), c.gsd_at_most(10.0)],
+        area=INDAI_CIRCLE,
+        about="\"across all satellites <10m\" searches every satellite at 10 m or finer",
+    ),
+    Scenario(
+        "broad-real-find-all-sensors-under-10m", "broad requests",
+        ["AWiFS scenes over the area on the map from 18 December 2016 to 31 December 2017",
+         "find all sensors that provide <10m data and filter"],
+        [c.searched_every_satellite(), c.gsd_at_most(10.0)],
+        area=INDAI_CIRCLE,
+        about="the resolution limit finds the sensors finer than 10 m",
+    ),
+    Scenario(
+        "broad-real-tiles-no-area", "broad requests",
+        ["can you list all 1x1 deg tile products across all satellites",
+         "im not asking for an area just from the sensor"],
+        [c.used_tool("list_products"), c.kept_off_map(turn=0),
+         c.names_some(2, "EOS-04", "ResourceSat-2", "ResourceSat-1")],
+        area=INDAI_CIRCLE,
+        about="tile products: listed from the product list with their scene counts, nothing on the map",
+    ),
+
+    # --- 8. talking before the map --------------------------------------------
+    # Questions answered in the chat, with the map left as it is.
+    Scenario(
+        "before-sensors-under-5m", "before the map",
+        ["What sensors exist with data finer than 5 m?"],
+        [c.used_tool("list_products"), c.kept_off_map(),
+         c.names_some(3, "CartoSat-2", "CartoSat-3", "KompSat", "EOS-04", "RISAT-1")],
+        about="his own question: a question about sensors gets sensors, not scenes on the map",
+    ),
+    Scenario(
+        "before-nisar-products", "before the map",
+        ["What products does NISAR have?"],
+        [c.used_tool("list_products"), c.kept_off_map(),
+         c.names_some(5, "RSLC", "RIFG", "RUNW", "ROFF", "GSLC", "GCOV", "GUNW", "GOFF"), c.answer_avoids("GCOJ")],
+        about="a product question answered from the product list, not from memory",
+    ),
+    Scenario(
+        "before-is-there", "before the map",
+        ["Is there any Sentinel-2 imagery over Delhi in August 2026?"],
+        [c.used_tool("count_scenes"), c.kept_off_map(), c.searched("Sentinel-2A", "Sentinel-2B", "Sentinel-2C"),
+         c.place_searched("Delhi", *IN_DELHI)],
+        about="whether there is imagery: counted and answered, the map left alone",
+    ),
+    Scenario(
+        "before-how-much-here", "before the map",
+        ["How much imagery is there over the area on the map from 2025?"],
+        [c.kept_off_map(), c.groups_by_satellite(2), c.years(2025, 2025)],
+        area=DELHI,
+        about="how much: counted by satellite, the map left alone",
+    ),
+    Scenario(
+        "before-how-many-then-show", "before the map",
+        ["How many LISS-4 scenes are there over Shimla in 2023?", "show them on the map"],
+        [c.kept_off_map(turn=0), c.put_on_map(), c.sensor_is("LISS4"), c.place_searched("Shimla", *IN_SHIMLA),
+         c.years(2023, 2023)],
+        about="a count first, then the same search on the map when asked",
+    ),
+    Scenario(
+        "before-yes", "before the map",
+        ["Is there Sentinel-1 radar over the area on the map from January 2026?", "yes"],
+        [c.kept_off_map(turn=0), c.put_on_map(), c.sensor_is("SAR")],
+        area=DELHI,
+        about="yes to the offer to show them",
+    ),
+    Scenario(
+        "before-plot-those", "before the map",
+        ["What's there from ResourceSat-2A over the area on the map in 2025?", "plot those"],
+        [c.kept_off_map(turn=0), c.put_on_map(), c.searched("ResourceSat-2A")],
+        area=MATHURA_CIRCLE,
+        about="another way of asking for them on the map",
+    ),
+    Scenario(
+        "before-bare-search", "before the map",
+        ["Sentinel-2 over Delhi in August 2026"],
+        [c.put_on_map(), c.searched("Sentinel-2A", "Sentinel-2B", "Sentinel-2C"), c.place_searched("Delhi", *IN_DELHI)],
+        about="a search typed on its own puts scenes on the map, the way a search box works (his choice, 29 Nov)",
+    ),
+
+    # --- 9. looking at scenes ------------------------------------------------
     Scenario(
         "look-quicklooks", "looking",
         ["Show me the quicklooks"],
@@ -332,6 +475,10 @@ SCENARIOS: list[Scenario] = [
         screen=True, later=True,
     ),
 ]
+
+# Every answer in every scenario is written without filler.
+for _s in SCENARIOS:
+    _s.checks.append(c.plain_voice())
 
 
 def selected(groups: list[str] | None = None, ids: list[str] | None = None, everything: bool = False) -> list[Scenario]:

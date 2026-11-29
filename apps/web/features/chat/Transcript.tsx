@@ -7,6 +7,7 @@ import {
   IconCopy,
   IconDownload,
   IconFilter,
+  IconMap,
   IconPencil,
   IconRefresh,
   IconSquareDashed,
@@ -19,11 +20,16 @@ import { usePaletteStore } from "@/features/palette/store"
 import { openQueryForm } from "@/features/query/open"
 import { queryApi, useQueryStore, type Query } from "@/features/query/store"
 import { useChatStore, type TimelineItem } from "./store"
+import { SEARCH_TOOLS, SHOW_TOOLS } from "./stream"
 
 // In-flight indicator text by tool name; unmapped tools fall back to the name.
-// search_scenes is an older tool that saved conversations may still hold.
+// search_scenes, search_catalog and list_collections are older tools that
+// saved conversations may still hold.
 const TOOL_ACTIVITY: Record<string, string> = {
   resolve_location: "Resolving the location",
+  show_scenes: "Searching the STAC API",
+  count_scenes: "Counting scenes in the STAC API",
+  list_products: "Reading the product list",
   search_catalog: "Searching the STAC API",
   query_catalog: "Running the query",
   list_collections: "Reading the STAC API's collections",
@@ -239,27 +245,55 @@ export function Transcript() {
   const error = useChatStore((s) => s.error)
   const rerun = useChatStore((s) => s.rerun)
   const runQuery = useChatStore((s) => s.runQuery)
+  const showCounted = useChatStore((s) => s.showCounted)
   const conversationId = useChatStore((s) => s.conversationId)
   const [editing, setEditing] = useState<number | null>(null)
   const [downloads, setDownloads] = useState<Record<number, Download>>({})
+  // The turn whose Show on map button is running.
+  const [showing, setShowing] = useState<number | null>(null)
 
-  // Per turn: the agent's last search_catalog arguments, and a query turn's
-  // scene ids and every scene it found.
+  // Per turn: the agent's last search or count arguments, a query turn's
+  // scene ids and every scene it found, and a count's arguments and total
+  // with the id of the answer its Show on map button goes under.
   const searches = useMemo(() => {
     const args = new Map<number, Record<string, unknown>>()
     const ids = new Map<number, string[]>()
     const totals = new Map<number, number>()
+    const counted = new Map<number, { args: Record<string, unknown>; count: number }>()
+    const shown = new Set<string>()
+    const lastAnswer = new Map<number, string>()
     for (const i of timeline) {
-      if (i.kind !== "tool") continue
-      if (i.name === "search_catalog" && i.args) args.set(i.turn, i.args)
+      if (i.kind === "message") {
+        if (i.role === "assistant") lastAnswer.set(i.turn, i.id)
+        continue
+      }
+      if (SEARCH_TOOLS.has(i.name) && i.args) args.set(i.turn, i.args)
+      if (SHOW_TOOLS.has(i.name) && i.args) shown.add(JSON.stringify(i.args))
+      if (i.name === "count_scenes" && i.args && i.result && typeof i.result === "object") {
+        const r = i.result as { status?: unknown; count?: unknown }
+        if (r.status === "ok" && typeof r.count === "number" && r.count > 0) {
+          counted.set(i.turn, { args: i.args, count: r.count })
+        }
+      }
       if (i.name === "query_catalog" && i.result && typeof i.result === "object") {
         const r = i.result as { scenes?: { id?: string }[]; count?: unknown }
         ids.set(i.turn, (r.scenes ?? []).map((s) => s.id).filter((id): id is string => !!id))
         if (typeof r.count === "number") totals.set(i.turn, r.count)
       }
     }
-    return { args, ids, totals }
+    // A count whose search has since gone on the map gets no button.
+    for (const [turn, c] of counted) if (shown.has(JSON.stringify(c.args))) counted.delete(turn)
+    return { args, ids, totals, counted, lastAnswer }
   }, [timeline])
+
+  const show = async (turn: number, args: Record<string, unknown>) => {
+    setShowing(turn)
+    try {
+      await showCounted(args)
+    } finally {
+      setShowing(null)
+    }
+  }
 
   const editQuery = async (turn: number, query: Query | undefined) => {
     let q = query ?? null
@@ -330,13 +364,30 @@ export function Transcript() {
           const query = item.role === "user" ? item.query : undefined
           const searched = item.role === "user" && (!!query || searches.args.has(item.turn))
           const dl = downloads[item.turn]
+          const counted = item.role === "assistant" && searches.lastAnswer.get(item.turn) === item.id
+            ? searches.counted.get(item.turn)
+            : undefined
           return (
             <Fragment key={item.id}>
               <ChatMessage
                 role={item.role}
                 text={item.text}
                 footer={
-                  item.role === "user" && !streaming && conversationId ? (
+                  counted ? (
+                    <div className="flex pt-1">
+                      <button
+                        type="button"
+                        disabled={streaming || showing !== null}
+                        onClick={() => void show(item.turn, counted.args)}
+                        className="flex items-center gap-1 rounded border border-border-default px-1.5 py-0.5 text-[11.5px] text-fg-muted hover:bg-surface-inset hover:text-fg focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-50"
+                      >
+                        <IconMap size={13} />
+                        {showing === item.turn
+                          ? "Putting them on the map…"
+                          : `Show ${counted.count.toLocaleString("en")} scene${counted.count === 1 ? "" : "s"} on the map`}
+                      </button>
+                    </div>
+                  ) : item.role === "user" && !streaming && conversationId ? (
                     <PromptActions
                       area={item.area}
                       isQuery={!!query}

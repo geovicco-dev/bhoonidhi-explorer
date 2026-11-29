@@ -1,6 +1,7 @@
 import { useEffect } from "react"
 import { useAoiStore } from "@/features/aoi/store"
 import { useChatStore } from "@/features/chat/store"
+import { SEARCH_TOOLS } from "@/features/chat/stream"
 import { usePaletteStore } from "@/features/palette/store"
 import { isTypingTarget } from "@/lib/typing"
 import { type Query, queryApi, useQueryStore } from "./store"
@@ -40,14 +41,14 @@ async function fillFromQuestion(text: string, base: Query) {
 }
 
 // The conversation's most recent search: a query turn's query, or the
-// arguments of the agent's last catalogue search.
+// arguments of the agent's last catalogue search or count.
 function lastSearch(): { query: Query | null; searchArgs: Record<string, unknown> | null } {
   const timeline = useChatStore.getState().timeline
   for (let i = timeline.length - 1; i >= 0; i--) {
     const item = timeline[i]
     if (!item) continue
     if (item.kind === "message" && item.query) return { query: item.query, searchArgs: null }
-    if (item.kind === "tool" && item.name === "search_catalog" && item.args) return { query: null, searchArgs: item.args }
+    if (item.kind === "tool" && SEARCH_TOOLS.has(item.name) && item.args) return { query: null, searchArgs: item.args }
   }
   return { query: null, searchArgs: null }
 }

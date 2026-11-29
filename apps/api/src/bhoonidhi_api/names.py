@@ -159,6 +159,9 @@ class Resolved:
     # The exact SELECTION values those levels select, across the chosen
     # collections. Empty when no level was named; a search filters on these.
     selections: list[str] = field(default_factory=list)
+    # The chosen collections that have one of those SELECTION values, in
+    # catalogue order. Empty when no level was named.
+    holders: list[Collection] = field(default_factory=list)
     # Levels named that none of the chosen collections holds, with what they
     # do hold, so the answer can say so instead of returning nothing.
     missing_products: list[str] = field(default_factory=list)
@@ -269,22 +272,24 @@ def resolve(
     seen: set[str] = set()
     out.collections = [c for c in chosen if not (c.id in seen or seen.add(c.id))]
 
+    holder_ids: set[str] = set()
     for term in level_terms:
         out.products.append(term)
         key = level_key(term)
         # The exact SELECTION value each chosen collection uses for this
         # level, built from the sensor's spellings rather than read from that
         # one collection's sample, which may not have shown the level at all.
-        hits = [
-            f"{c.satellite}_{c.sensor}_{lv}"
-            for c in out.collections
-            for lv in sorted(spellings.get((c.sensor, key), ()))
-        ]
+        hits = []
+        for c in out.collections:
+            for lv in sorted(spellings.get((c.sensor, key), ())):
+                hits.append(f"{c.satellite}_{c.sensor}_{lv}")
+                holder_ids.add(c.id)
         if hits:
             out.selections.extend(hits)
         else:
             out.missing_products.append(term)
     out.selections = list(dict.fromkeys(out.selections))
+    out.holders = [c for c in out.collections if c.id in holder_ids]
     return out
 
 

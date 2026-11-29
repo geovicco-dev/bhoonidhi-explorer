@@ -69,6 +69,8 @@ def summarise(run: checks.Run) -> dict[str, Any]:
         "count": [s.result.get("count") for s in last.searches],
         "scenes": len(run.scenes),
         "answer": last.answer.replace("\n", " ")[:400],
+        # Every turn's whole answer, for reading how the agent writes.
+        "answers": [t.answer for t in run.turns],
         "error": last.error[:200],
     }
 

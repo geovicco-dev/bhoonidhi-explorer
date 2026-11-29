@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- The agent answers questions without putting anything on the map. "What sensors are finer than 5 m?" or "what products does NISAR have?" gets a list of products with their resolution, dates, access and how many scenes the catalogue holds. "Is there Sentinel-2 over Delhi in August?" or "how many LISS-4 scenes over Shimla in 2023?" gets the count, split by satellite, product, month or year and availability, and leaves the map as it was.
+- A count's answer has a Show on map button, which puts exactly those scenes on the map straight away without asking the model again. Saying "yes", "show them", "plot those" or "put them on the map" does the same.
+
+### Changed
+
+- The agent puts scenes on the map only when they are asked for: a request to show, find or load scenes, a search typed on its own such as "Sentinel-2 over Delhi in August 2026", or a follow-up that narrows the scenes already on the map.
+- The agent searches broad requests instead of turning them down. Every satellite over a small area, a city or a month of all of India now runs, as does one sensor or one product with no area. Only every satellite over all of India, or with no area, across more than 20 years is turned down, with the ways to narrow it. The query form uses the same rule.
+- A question about the scenes on the map, such as "why isn't Sentinel-1C there?" or "how many are Ready?", is answered in the chat and the scenes stay on the map. A search that finds nothing never clears the map.
+- The agent's answers are short and plain. The answer comes first, numbers and dates are given as the catalogue holds them, there are no bold labels or headings, and an answer ends with its last fact instead of an offer to do more. The weekly-update note appears only when the newest scenes are asked for.
+
+### Fixed
+
+- A search over a place that finds nothing says whether the same satellites and dates have scenes elsewhere, for example "11 Sentinel-1C SLC scenes in 2026, none over Shimla", instead of reporting nothing with no reason.
+- A search with more than 1,000 scenes reports how many are Ready, Archived, On order and Priced across all of them, instead of only across the newest 1,000.
+
 ## [0.4.0] - 2026-11-27
 
 ### Added

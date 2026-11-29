@@ -60,9 +60,11 @@ ITEM = {
 class Seen(list):
     """The search bodies a fake catalogue received; `counts` holds the
     /aggregate requests a capped search adds, kept apart so tests of the
-    main search still read it at [0]."""
+    main search still read it at [0], and `availability` the availability
+    values the whole result was counted for."""
 
     counts: list[dict]
+    availability: list[str]
 
 
 # The fake /aggregate's answer for a capped search: every match counted.
@@ -73,18 +75,29 @@ COUNTED = {"aggregations": [
 ]}
 
 
-def _fake(monkeypatch, features=None, more=False, count_status=200):
+def _fake(monkeypatch, features=None, more=False, count_status=200, availability_counts=None, availability_status=200):
     """A fake catalogue. Returns the search bodies it received (the level
-    sampling done while loading the collections is left out)."""
+    sampling done while loading the collections is left out).
+    availability_counts gives the whole result's count per availability value."""
     seen = Seen()
     seen.counts = []
+    seen.availability = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/collections":
             assert request.url.params.get("limit") == "1000"
             return httpx.Response(200, json=COLLECTIONS)
         if request.url.path == "/aggregate":
-            seen.counts.append(json.loads(request.content))
+            body = json.loads(request.content)
+            if body["aggregations"] == ["total_count"]:
+                clause = body["filter"] if body["filter"]["op"] == "=" else body["filter"]["args"][-1]
+                value = clause["args"][1]
+                seen.availability.append(value)
+                if availability_status != 200:
+                    return httpx.Response(availability_status, json={"detail": "failed"})
+                n = (availability_counts or {}).get(value, 0)
+                return httpx.Response(200, json={"aggregations": [{"name": "total_count", "value": n}]})
+            seen.counts.append(body)
             return httpx.Response(count_status, json=COUNTED if count_status == 200 else {"detail": "too long"})
         if request.url.path == "/search":
             body = json.loads(request.content)
@@ -138,7 +151,7 @@ def test_only_catalogue_tools_are_offered(monkeypatch):
     assert [s["function"]["name"] for s in tools.registry()[0]] == ["resolve_location"]
     monkeypatch.setattr(settings, "stac_api_url", "http://stac.test")
     names = {s["function"]["name"] for s in tools.registry()[0]}
-    assert names == {"resolve_location", "search_catalog", "list_collections", "bhd_command"}
+    assert names == {"resolve_location", "show_scenes", "count_scenes", "list_products", "bhd_command"}
 
 
 def test_stac_public_url_falls_back_to_the_api_url(monkeypatch):
@@ -236,7 +249,8 @@ def test_circle_is_searched_as_a_circle(fake_stac):
 def test_more_than_the_limit_is_counted_by_the_stac_api(monkeypatch):
     # "How far back does it go?" and "how many": the newest 1,000 cannot say,
     # so the STAC API counts every match of the same search.
-    seen = _fake(monkeypatch, features=[{**ITEM, "id": f"SEN2B_MSI_{n}"} for n in range(3)], more=True)
+    seen = _fake(monkeypatch, features=[{**ITEM, "id": f"SEN2B_MSI_{n}"} for n in range(3)], more=True,
+                 availability_counts={"direct_available": 5432})
     out = asyncio.run(tools.search_catalog("1990-01-01", "2024-01-31", 1, 1, 2, 2, satellite="Sentinel-2B",
                                            availability="Ready"))
     assert len(seen) == 1 and len(seen.counts) == 1
@@ -249,11 +263,21 @@ def test_more_than_the_limit_is_counted_by_the_stac_api(monkeypatch):
     assert out["count"] == out["total"] == 5432
     assert out["oldest"] == "03-Jan-1997" and out["newest"] == "2024-01-01"
     assert out["by_satellite"] == {"Sentinel-2B MSI": 5432}
-    # Availability is known only for the scenes returned, and says so.
-    assert "availability_summary" not in out and out["availability_of_newest"] == {"Archived": 3}
-    assert "newest 3 scenes" in out["note"]
+    # Availability is counted over the whole result, not read from the scenes returned.
+    assert sorted(seen.availability) == sorted(a.value for a in tools.Availability)
+    assert out["availability_summary"] == {"Ready": 5432} and "availability_of_newest" not in out
+    assert "All 5,432 are in the Scenes tab" in out["note"]
     for_model = json.loads(tools.for_model("search_catalog", out))
     assert for_model["oldest"] == "03-Jan-1997" and "oldest_shown" not in for_model
+
+
+def test_availability_falls_back_to_the_scenes_returned_when_the_stac_api_cannot_count_it(monkeypatch):
+    _fake(monkeypatch, features=[{**ITEM, "id": f"SEN2B_MSI_{n}"} for n in range(3)], more=True,
+          availability_status=500)
+    out = asyncio.run(tools.search_catalog("1990-01-01", "2024-01-31", 1, 1, 2, 2, satellite="Sentinel-2B"))
+    assert out["count"] == 5432
+    assert "availability_summary" not in out and out["availability_of_newest"] == {"Archived": 3}
+    assert "newest 3 scenes" in out["note"]
 
 
 def test_a_search_that_is_not_capped_is_not_counted_again(monkeypatch):
@@ -339,9 +363,42 @@ def test_the_query_form_search_is_counted_too(monkeypatch):
 @pytest.mark.parametrize("area", [{}, {"minx": 68.0, "miny": 6.0, "maxx": 97.5, "maxy": 37.5}])
 def test_every_satellite_over_india_or_everywhere_is_refused_before_searching(monkeypatch, area):
     seen = _fake(monkeypatch)
-    out = asyncio.run(tools.search_catalog("2024-01-01", "2024-01-31", **area))
+    out = asyncio.run(tools.search_catalog("1990-01-01", "2024-12-31", **area))
     assert out["status"] == "too_broad" and seen == [] and seen.counts == []
-    assert "Name a satellite or a sensor" in out["error"]
+    assert "Name a satellite, a sensor or a product level" in out["error"]
+    assert "search 20 years or less" in out["error"]
+
+
+@pytest.mark.parametrize("area", [{}, {"minx": 68.0, "miny": 6.0, "maxx": 97.5, "maxy": 37.5}])
+def test_every_satellite_over_india_or_everywhere_is_searched_across_20_years_or_less(monkeypatch, area):
+    seen = _fake(monkeypatch)
+    month = asyncio.run(tools.search_catalog("2026-10-01", "2026-10-31", **area))
+    twenty = asyncio.run(tools.search_catalog("2006-01-01", "2025-12-31", **area))
+    assert month["status"] == twenty["status"] == "ok" and len(seen) == 2
+    # Date windows count by the days they cover, not by the span around them.
+    mays = [{"start_date": f"{y}-05-01", "end_date": f"{y}-05-31"} for y in range(1990, 2026)]
+    out = asyncio.run(tools.search_catalog(date_windows=mays, **area))
+    assert out["status"] == "ok" and len(seen) == 3
+
+
+@pytest.mark.parametrize("area", [{}, {"minx": 68.0, "miny": 6.0, "maxx": 97.5, "maxy": 37.5}])
+def test_a_product_level_alone_searches_only_the_collections_that_hold_it(monkeypatch, area):
+    seen = _fake(monkeypatch)
+    out = asyncio.run(tools.search_catalog("1990-01-01", "2024-12-31", product_level="L2", **area))
+    assert out["status"] == "ok" and len(seen) == 1
+    assert seen[0]["collections"] == ["resourcesat-2-liss4-mx23", "resourcesat-2a-liss4-mx23"]
+    assert seen[0]["filter"]["args"][1] == ["ResourceSat-2_LISS4(MX23)_L2", "ResourceSat-2A_LISS4(MX23)_L2"]
+
+
+@pytest.mark.parametrize("area", [{}, {"minx": 68.0, "miny": 6.0, "maxx": 97.5, "maxy": 37.5}])
+def test_a_resolution_limit_alone_is_searched_when_it_leaves_a_collection_out(monkeypatch, area):
+    seen = _fake(monkeypatch)
+    out = asyncio.run(tools.search_catalog("1990-01-01", "2024-12-31", max_resolution_m=10, **area))
+    assert out["status"] == "ok" and len(seen) == 1
+    assert "resourcesat-2a-awifs" not in seen[0]["collections"]
+    # A limit every collection meets reads the whole catalogue, as no limit does.
+    wide = asyncio.run(tools.search_catalog("1990-01-01", "2024-12-31", max_resolution_m=100, **area))
+    assert wide["status"] == "too_broad" and len(seen) == 1
 
 
 def test_a_named_satellite_or_a_smaller_area_is_searched(monkeypatch):
@@ -606,9 +663,20 @@ def test_an_empty_result_says_why_when_the_records_know(fake_stac_empty):
     assert out["why_empty"] == ["Sentinel-2B MSI has nothing after 2019-12-31"]
 
 
-def test_an_empty_result_with_no_known_reason_says_nothing_extra(fake_stac_empty):
+def test_an_empty_search_over_an_area_says_whether_the_scenes_are_elsewhere(fake_stac_empty):
+    # "Why isn't Sentinel-1C there?": the same search with no area is counted.
     out = asyncio.run(tools.search_catalog(
         "2018-01-01", "2018-12-31", 1, 1, 2, 2, satellite="Sentinel-2B"))
+    assert out["count"] == 0
+    assert out["why_empty"] == ["5,432 scenes match the same satellites, products and dates elsewhere, "
+                                "and none of them covers this area"]
+    anywhere = fake_stac_empty.counts[-1]
+    assert "bbox" not in anywhere and "intersects" not in anywhere
+    assert anywhere["collections"] == fake_stac_empty[0]["collections"]
+
+
+def test_an_empty_search_with_no_area_and_no_known_reason_says_nothing_extra(fake_stac_empty):
+    out = asyncio.run(tools.search_catalog("2018-01-01", "2018-12-31", satellite="Sentinel-2B"))
     assert out["count"] == 0 and "why_empty" not in out
 
 
@@ -905,13 +973,19 @@ def test_the_query_form_flags_every_satellite_over_india_or_everywhere(fake_stac
     from bhoonidhi_api import query
 
     cat = asyncio.run(tools.catalogue())
-    dates = {"from": "2024-01-01", "to": "2024-01-31"}
+    dates = {"from": "1990-01-01", "to": "2024-12-31"}
     checked = query.check({"dates": dates, "area": area}, cat)
     assert not checked.ok and [p["field"] for p in checked.problems] == ["items"]
     # A satellite, or a smaller area, is searched.
     assert query.check({"dates": dates, "area": area, "items": [{"satellite": "Sentinel-2B"}]}, cat).ok
     gwalior = {"kind": "box", "west": 77.9, "south": 26.0, "east": 78.4, "north": 26.4}
     assert query.check({"dates": dates, "area": gwalior}, cat).ok
+    # So is a resolution limit that leaves a collection out; one every
+    # collection meets is flagged like no limit.
+    assert query.check({"dates": dates, "area": area, "max_resolution_m": 10}, cat).ok
+    assert not query.check({"dates": dates, "area": area, "max_resolution_m": 100}, cat).ok
+    # And dates that span 20 years or less.
+    assert query.check({"dates": {"from": "2026-10-01", "to": "2026-10-31"}, "area": area}, cat).ok
 
 
 def test_a_query_turn_answer_gives_the_real_count():

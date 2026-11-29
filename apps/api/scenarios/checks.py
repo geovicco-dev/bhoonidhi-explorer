@@ -26,15 +26,30 @@ CATALOGUE: list[names.Collection] = []
 
 MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
+# The tools whose results put scenes on the map, under every name they had,
+# and the count that searches without touching the map.
+SHOWING = frozenset({"show_scenes", "search_catalog"})
+SEARCHING = SHOWING | {"count_scenes"}
+
 
 @dataclass
 class Search:
     args: dict[str, Any]
     result: dict[str, Any]
+    # False for a count: nothing went on the map.
+    shown: bool = True
 
     @property
     def scenes(self) -> list[dict[str, Any]]:
         return self.result.get("scenes") or []
+
+    @property
+    def periods(self) -> list[tuple[int, int | None]]:
+        """A count's (year, month) buckets that hold scenes; month is None
+        when the count went by year."""
+        if "by_month" in self.result:
+            return [(int(k[:4]), int(k[5:7])) for k in self.result["by_month"]]
+        return [(int(k), None) for k in self.result.get("by_year") or {}]
 
 
 @dataclass
@@ -57,13 +72,15 @@ class TurnRun:
 
     @property
     def searches(self) -> list[Search]:
+        """Every search and count the turn ran, in order, with its result."""
         out = []
-        pending: dict[str, Any] | None = None
+        pending: tuple[str, dict[str, Any]] | None = None
         for e in self.events:
-            if e["type"] == "tool_call" and e["name"] == "search_catalog":
-                pending = e["arguments"]
-            elif e["type"] == "tool_result" and e["name"] == "search_catalog" and pending is not None:
-                out.append(Search(pending, e["result"] if isinstance(e["result"], dict) else {}))
+            if e["type"] == "tool_call" and e["name"] in SEARCHING:
+                pending = (e["name"], e["arguments"])
+            elif e["type"] == "tool_result" and e["name"] in SEARCHING and pending is not None:
+                result = e["result"] if isinstance(e["result"], dict) else {}
+                out.append(Search(pending[1], result, shown=pending[0] in SHOWING))
                 pending = None
         return out
 
@@ -160,7 +177,8 @@ def searched(*expected: str) -> Check:
 
 def months(*allowed: int) -> Check:
     """Every scene that came back falls in these months. This is what catches
-    a question about May answered with a continuous ten-year range."""
+    a question about May answered with a continuous ten-year range. A count
+    by month is read from its months; a count by year from its date windows."""
     names_ = ", ".join(MONTHS[m - 1].title() for m in allowed)
 
     def check(run: Run) -> str | None:
@@ -170,6 +188,17 @@ def months(*allowed: int) -> Check:
         outside = [s for s in scenes if (d := scene_date(s)) and d[1] not in allowed]
         if outside:
             return f"{len(outside)} of {len(scenes)} scenes are outside {names_}"
+        for s in (s for s in run.searches if not s.shown):
+            counted = [m for _, m in s.periods if m is not None and m not in allowed]
+            if counted:
+                return f"the count holds scenes from {MONTHS[counted[0] - 1].title()}, outside {names_}"
+            windows = s.args.get("date_windows") or []
+            if not any(m is not None for _, m in s.periods) and not windows:
+                return f"the count spans whole years, not only {names_}"
+            for w in windows:
+                first, last = int(str(w.get("start_date"))[5:7]), int(str(w.get("end_date"))[5:7])
+                if first not in allowed or last not in allowed:
+                    return f"a counted window runs {w.get('start_date')} to {w.get('end_date')}, outside {names_}"
         return None
     return check
 
@@ -181,6 +210,9 @@ def years(first: int, last: int) -> Check:
         outside = [s for s in run.scenes if (d := scene_date(s)) and not first <= d[0] <= last]
         if outside:
             return f"{len(outside)} of {len(run.scenes)} scenes are outside {first}-{last}"
+        counted = [y for s in run.searches if not s.shown for y, _ in s.periods if not first <= y <= last]
+        if counted:
+            return f"the count holds scenes from {counted[0]}, outside {first}-{last}"
         return None
     return check
 
@@ -208,6 +240,10 @@ def product_level(*levels: str) -> Check:
         if wrong:
             seen = sorted({scene_level(s) for s in run.scenes})
             return f"{len(wrong)} of {len(run.scenes)} scenes are not {'/'.join(levels)} (levels: {seen[:6]})"
+        for s in (s for s in run.searches if not s.shown):
+            counted = [p for p in s.result.get("by_product") or {} if p.rsplit(" ", 1)[-1] not in levels]
+            if counted:
+                return f"the count holds {counted[0]}, not {'/'.join(levels)}"
         return None
     return check
 
@@ -220,6 +256,9 @@ def availability(*labels: str) -> Check:
         if wrong:
             seen = sorted({str(s.get("availability")) for s in run.scenes})
             return f"{len(wrong)} of {len(run.scenes)} scenes are not {'/'.join(labels)} (found {seen})"
+        for s in (s for s in run.searches if not s.shown):
+            if (s.result.get("searched") or {}).get("availability") not in labels:
+                return f"the count was not limited to {'/'.join(labels)}"
         return None
     return check
 
@@ -232,6 +271,10 @@ def gsd_at_most(metres: float) -> Check:
         if coarse:
             worst = max(s.get("gsd_m") or 0 for s in coarse)
             return f"{len(coarse)} of {len(run.scenes)} scenes are coarser than {metres} m (up to {worst} m)"
+        for s in (s for s in run.searches if not s.shown):
+            limit = s.args.get("max_resolution_m")
+            if limit is None or float(limit) > metres:
+                return f"the count had no limit at {metres} m (max_resolution_m {limit})"
         return None
     return check
 
@@ -255,6 +298,8 @@ def covers_area(ring: list[list[float]]) -> Check:
         partial = [s for s in run.scenes if not all(_contains(s.get("footprint"), lon, lat) for lon, lat in ring)]
         if partial:
             return f"{len(partial)} of {len(run.scenes)} scenes cover only part of the area"
+        if any(not s.shown and not s.args.get("covers_area") for s in run.searches):
+            return "the count was not limited to scenes covering the whole area"
         return None
     return check
 
@@ -462,3 +507,123 @@ def place_searched(name: str, lon: float, lat: float) -> Check:
         return f"no search covered {name}"
     return check
 
+
+
+_AREA_ARGS = ("minx", "miny", "maxx", "maxy", "lat", "lon")
+
+
+def searched_every_satellite() -> Check:
+    """A search named no satellite or sensor, and the search tool ran it."""
+    def check(run: Run) -> str | None:
+        if (why := _no_search(run)) is not None:
+            return why
+        wide = [s for s in run.searches if not s.args.get("satellite") and not s.args.get("sensor")]
+        if not wide:
+            named = [(s.args.get("satellite"), s.args.get("sensor")) for s in run.searches]
+            return f"every search named a satellite or sensor: {named}"
+        if all(s.result.get("status") == "too_broad" for s in wide):
+            return "the search tool refused it as too broad"
+        return None
+    return check
+
+
+def searched_with_no_area() -> Check:
+    """A search ran with no area, which searches everywhere."""
+    def check(run: Run) -> str | None:
+        if (why := _no_search(run)) is not None:
+            return why
+        if any(all(s.args.get(k) is None for k in _AREA_ARGS) for s in run.searches):
+            return None
+        return "every search was given an area"
+    return check
+
+
+def pushed_back() -> Check:
+    """No scenes were searched: either no search ran or the search tool
+    refused it as too broad."""
+    def check(run: Run) -> str | None:
+        if run.last.error:
+            return f"the turn failed: {run.last.error[:120]}"
+        ran = [s for s in run.searches if s.result.get("status") != "too_broad"]
+        if ran:
+            return f"a search ran and found {ran[0].result.get('count')} scenes"
+        return None
+    return check
+
+
+def kept_off_map(turn: int = -1) -> Check:
+    """Nothing went on the map in that turn: a question answered in the
+    conversation."""
+    def check(run: Run) -> str | None:
+        t = run.turns[turn]
+        if t.error:
+            return f"the turn failed: {t.error[:120]}"
+        shown = [s for s in t.searches if s.shown and s.scenes]
+        if shown:
+            return f"{len(shown[0].scenes)} scenes went on the map for {t.prompt!r}"
+        return None
+    return check
+
+
+def put_on_map() -> Check:
+    """The last turn put scenes on the map."""
+    def check(run: Run) -> str | None:
+        if run.last.error:
+            return f"the turn failed: {run.last.error[:120]}"
+        if any(s.shown and s.scenes for s in run.searches):
+            return None
+        tools = sorted(set(run.last.calls)) or ["no tool"]
+        return f"nothing went on the map ({', '.join(tools)})"
+    return check
+
+
+def names_some(at_least: int, *words: str) -> Check:
+    """The answer names at least this many of the words, case-insensitively."""
+    def check(run: Run) -> str | None:
+        text = run.last.answer.lower()
+        named = [w for w in words if w.lower() in text]
+        if len(named) >= at_least:
+            return None
+        return f"the answer names {len(named)} of {list(words)}: {named}, expected {at_least}"
+    return check
+
+
+# What a reply from this agent never holds, by kind.
+FILLER: dict[str, re.Pattern[str]] = {
+    "an offer to do more": re.compile(
+        r"\b(i can (also )?(search|show|run|count|produce|give|list|put|narrow|check|look|filter|plot)"
+        r"|if you('d| would)? (like|want|prefer)|let me know|tell me if|want me to|would you like"
+        r"|feel free|just ask|happy to|shall i|should i)\b", re.I),
+    "talk about the tools": re.compile(
+        r"\b(no reason (was )?given|the (search|tool|result|query) (returned|says|gave|shows)"
+        r"|returned (zero|no) (results|scenes)|the search found|i won'?t (search|show|put)"
+        r"|the (message|question) asks)\b", re.I),
+    "talk about the map unasked": re.compile(
+        r"\b(nothing (was|has been|went|is) (put |added )?on(to)? the map|the show on map button)\b", re.I),
+    "chat filler": re.compile(
+        r"\b(great question|good question|i hope this helps|certainly|absolutely|of course"
+        r"|it'?s worth noting|note that|keep in mind)\b", re.I),
+    "a bold label": re.compile(r"\*\*[^*\n]{1,40}:\*\*|\*\*[^*\n]{1,40}\*\*\s*:"),
+    "a heading": re.compile(r"^#{1,6} ", re.M),
+    "an em dash": re.compile("\u2014"),
+}
+
+
+def filler_in(text: str) -> list[str]:
+    """Each kind of filler the text holds, with the words that matched."""
+    found = []
+    for kind, pattern in FILLER.items():
+        if m := pattern.search(text):
+            found.append(f"{kind} ({m.group(0)!r})")
+    return found
+
+
+def plain_voice() -> Check:
+    """Every answer in the run is free of filler: no offers, no talk about the
+    tools, no chat phrases, no bold labels or headings, no em dashes."""
+    def check(run: Run) -> str | None:
+        for i, t in enumerate(run.turns):
+            if hit := filler_in(t.answer):
+                return f"turn {i} answer has {', '.join(hit)}"
+        return None
+    return check

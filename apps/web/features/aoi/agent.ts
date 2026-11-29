@@ -6,9 +6,10 @@ import type { Aoi } from "./types"
 // the area, and a search over other ground replaces it with what was searched.
 // Used while streaming, and to rebuild the area of conversations saved without one.
 
-// search_scenes, an older tool that searched the live portal, still appears in
-// saved conversations.
-const SEARCH_TOOLS = new Set(["search_catalog", "search_scenes"])
+// The agent's tools that search a stretch of ground: show_scenes and
+// count_scenes now, and in saved conversations search_catalog (show_scenes'
+// older name) and search_scenes, an older tool that searched the live portal.
+const SEARCH_TOOLS = new Set(["show_scenes", "count_scenes", "search_catalog", "search_scenes"])
 
 function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null

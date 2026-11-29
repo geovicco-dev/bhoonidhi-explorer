@@ -4,8 +4,10 @@ images still come from the portal, through the /quicklook proxy in main.py,
 because the catalogue links to them rather than copying them.
 
 - Places: the same Nominatim search as the palette's @ (geocode.py).
-- Scenes: search_catalog, over a box or an exact circle, up to 1,000 per
-  search, newest first.
+- Scenes: show_scenes (search_catalog here) puts the scenes a search matches
+  on the map, over a box or an exact circle, up to 1,000 at a time, newest
+  first. count_scenes counts the same search without fetching any scenes.
+- What exists: list_products (inventory.py), from bhd's product list.
 - Hand-off: the `bhd` commands a user runs on their own machine, under their
   own login, to download. The API never downloads.
 
@@ -23,7 +25,7 @@ import re
 import shlex
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -74,13 +76,16 @@ def throwaway_slug(label: str, key: str) -> str:
 MAX_SCENES = 1000
 
 # Every satellite and every sensor over an area this large or larger (about
-# India's land area), or with no area, is more than the STAC API can count, so
-# such a search is refused before it runs.
+# India's land area), or with no area, across more than this many years, is
+# more than the STAC API can count, so such a search is refused before it runs.
 WHOLE_COUNTRY_KM2 = 3_000_000
+WHOLE_COUNTRY_MAX_YEARS = 20
 TOO_WIDE = (
     "This asks for every satellite and every sensor over all of India or everywhere, "
-    "which is more scenes than the STAC API can count. Name a satellite or a sensor "
-    "(for example Sentinel-2 or LISS-3), or choose a smaller area such as a state or a city."
+    f"across more than {WHOLE_COUNTRY_MAX_YEARS} years, which is more scenes than the STAC API "
+    "can count. Name a satellite, a sensor or a product level (for example Sentinel-2, LISS-3 "
+    f"or L2), choose a smaller area such as a state or a city, or search {WHOLE_COUNTRY_MAX_YEARS} "
+    "years or less."
 )
 
 # Items read per collection when learning which product levels it holds.
@@ -129,6 +134,18 @@ _SEARCH_KEYS = ("collections", "bbox", "intersects", "datetime", "filter", "filt
 
 def today() -> date:
     return datetime.now(IST).date()
+
+
+# How far back the weekly catalogue update can leave scenes out.
+_UPDATE_LAG_DAYS = 7
+
+
+def _recent_note(windows: list[tuple[date, date]]) -> str:
+    """The catalogue's weekly lag, for a search whose dates reach into the
+    last week; empty otherwise."""
+    if max(e for _, e in windows) >= today() - timedelta(days=_UPDATE_LAG_DAYS):
+        return "The STAC API is updated weekly; scenes from the last few days may not be in it yet."
+    return ""
 
 
 def stac_enabled() -> bool:
@@ -251,19 +268,6 @@ async def _with_unlisted_bare_products(cat: list[names.Collection]) -> list[name
     ]
 
 
-async def list_collections() -> dict[str, Any]:
-    """Satellites and their sensors, with the dates the catalogue covers."""
-    by_sat: dict[str, dict[str, Any]] = {}
-    for c in await catalogue():
-        entry = by_sat.setdefault(c.satellite, {"satellite": c.satellite, "sensors": [], "from": c.start, "to": c.end})
-        entry["sensors"].append(c.sensor)
-        if c.start and (not entry["from"] or c.start < entry["from"]):
-            entry["from"] = c.start
-        if c.end and (not entry["to"] or c.end > entry["to"]):
-            entry["to"] = c.end
-    return {"satellites": list(by_sat.values())}
-
-
 # --- places ------------------------------------------------------------------
 
 
@@ -348,6 +352,44 @@ def too_wide(area: dict[str, Any] | None) -> bool:
     """True when a search of every satellite over this area must be refused:
     no area, or one as large as India."""
     return area is None or area_km2(area) >= WHOLE_COUNTRY_KM2
+
+
+def every_collection(
+    cat: list[names.Collection],
+    collections: list[names.Collection] | None,
+    max_resolution_m: float | None,
+) -> bool:
+    """True when a search reads the whole catalogue: no satellite, sensor or
+    product level chose its collections (`collections` None), and the
+    resolution limit, if any, leaves none of them out."""
+    if collections is not None and len(collections) < len(cat):
+        return False
+    asked = cat if collections is None else collections
+    return max_resolution_m is None or not any(
+        c.gsd_m is not None and c.gsd_m > max_resolution_m for c in asked
+    )
+
+
+def days_covered(windows: list[tuple[date, date]]) -> int:
+    """The days a search's date windows cover, both ends included."""
+    return sum((e - s).days + 1 for s, e in windows)
+
+
+def too_broad(
+    cat: list[names.Collection],
+    collections: list[names.Collection] | None,
+    max_resolution_m: float | None,
+    area: dict[str, Any] | None,
+    windows: list[tuple[date, date]],
+) -> bool:
+    """True when a search must be refused before it runs: it reads every
+    collection, over all of India or everywhere, across more than
+    WHOLE_COUNTRY_MAX_YEARS years."""
+    return (
+        every_collection(cat, collections, max_resolution_m)
+        and too_wide(area)
+        and days_covered(windows) > round(WHOLE_COUNTRY_MAX_YEARS * 365.25)
+    )
 
 
 def _availability_label(value: Any) -> str | None:
@@ -487,7 +529,7 @@ def _unknown_names(resolved: names.Resolved, cat: list[names.Collection]) -> dic
         "status": "unknown_name",
         "error": f"Not a satellite or sensor in the STAC API: {', '.join(resolved.unknown)}.",
         "satellites": names.satellites(cat),
-        "hint": "Ask the user which of these they meant, or call list_collections for sensors.",
+        "hint": "Ask the user which of these they meant, or call list_products for their sensors.",
     }
 
 
@@ -581,6 +623,97 @@ def _nothing_found(
     }
 
 
+@dataclasses.dataclass(frozen=True)
+class _Asked:
+    """A search request read and checked: the ground, the dates, the names
+    resolved against the catalogue, and the collections the search reads."""
+
+    cat: list[names.Collection]
+    windows: list[tuple[date, date]]
+    area: dict[str, Any] | None
+    resolved: names.Resolved
+    chosen: list[names.Collection] | None
+    wanted_availability: str | None
+    max_resolution_m: float | None
+    covers_area: bool
+
+
+async def _ask(
+    start_date: str | None,
+    end_date: str | None,
+    minx: float | None,
+    miny: float | None,
+    maxx: float | None,
+    maxy: float | None,
+    lat: float | None,
+    lon: float | None,
+    radius_km: float | None,
+    satellite: str | None,
+    sensor: str | None,
+    max_resolution_m: float | None,
+    product_level: str | None,
+    availability: str | None,
+    covers_area: bool | None,
+    date_windows: list[dict[str, str]] | None,
+) -> _Asked | dict[str, Any]:
+    """The request show_scenes and count_scenes share, or the result that
+    answers it without searching (a bad argument, an unknown name, too broad)."""
+    windows, problem = _windows(start_date, end_date, date_windows)
+    if problem:
+        return {"status": "invalid_request", "error": problem}
+    area, problem = _area(minx, miny, maxx, maxy, lat, lon, radius_km)
+    if problem:
+        return {"status": "invalid_request", "error": problem}
+    wanted_availability, problem = _availability_value(availability)
+    if problem:
+        return {"status": "invalid_request", "error": problem}
+
+    cat = await catalogue()
+    resolved = names.resolve(satellite, sensor, cat, product_level)
+    if resolved.unknown:
+        return _unknown_names(resolved, cat)
+    if not resolved.collections:
+        return {
+            "status": "no_such_combination",
+            "error": f"None of the satellites named ({satellite}) carries the sensor {sensor}.",
+            "sensors": sorted({c.sensor for c in names.resolve(satellite, None, cat).collections}),
+        }
+    if resolved.missing_products and not resolved.selections:
+        return _no_such_level(resolved)
+
+    # The collections the search reads: the ones named, else the ones that
+    # hold a product level named, else every collection.
+    if satellite or sensor:
+        chosen: list[names.Collection] | None = resolved.collections
+    elif resolved.selections:
+        chosen = resolved.holders
+    else:
+        chosen = None
+    if too_broad(cat, chosen, max_resolution_m, area, windows):
+        return {
+            "status": "too_broad",
+            "error": TOO_WIDE,
+            "hint": "Explain this to the user and ask which satellite, sensor, product level or smaller "
+                    "area they want. Do not search.",
+        }
+    return _Asked(cat, windows, area, resolved, chosen, wanted_availability, max_resolution_m, bool(covers_area))
+
+
+def _with_missing_levels(result: dict[str, Any], asked: _Asked) -> dict[str, Any]:
+    """A note naming the levels asked for that these satellites do not carry.
+    A result with nothing to note has no note."""
+    if asked.resolved.missing_products and result.get("status") not in ("none_cover_the_area", "too_broad", "error"):
+        result["note"] = result.get("note", "") + (
+            f" {', '.join(asked.resolved.missing_products)} is not a level these satellites carry; "
+            f"they have {', '.join(_levels_held(asked.resolved.collections))}."
+        )
+    if "note" in result:
+        note = str(result.pop("note")).strip()
+        if note:
+            result["note"] = note
+    return result
+
+
 async def search_catalog(
     start_date: str | None = None,
     end_date: str | None = None,
@@ -599,55 +732,64 @@ async def search_catalog(
     covers_area: bool | None = None,
     date_windows: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    windows, problem = _windows(start_date, end_date, date_windows)
-    if problem:
-        return {"status": "invalid_request", "error": problem}
-    area, problem = _area(minx, miny, maxx, maxy, lat, lon, radius_km)
-    if problem:
-        return {"status": "invalid_request", "error": problem}
-    wanted_availability, problem = _availability_value(availability)
-    if problem:
-        return {"status": "invalid_request", "error": problem}
-
-    if not (satellite or sensor) and too_wide(area):
-        return {
-            "status": "too_broad",
-            "error": TOO_WIDE,
-            "hint": "Explain this to the user and ask which satellite, sensor or smaller area they want. Do not search.",
-        }
-
-    cat = await catalogue()
-    resolved = names.resolve(satellite, sensor, cat, product_level)
-    if resolved.unknown:
-        return _unknown_names(resolved, cat)
-    if not resolved.collections:
-        return {
-            "status": "no_such_combination",
-            "error": f"None of the satellites named ({satellite}) carries the sensor {sensor}.",
-            "sensors": sorted({c.sensor for c in names.resolve(satellite, None, cat).collections}),
-        }
-    if resolved.missing_products and not resolved.selections:
-        return _no_such_level(resolved)
-
+    """The scenes a search matches, for the map: the model's show_scenes."""
+    asked = await _ask(start_date, end_date, minx, miny, maxx, maxy, lat, lon, radius_km, satellite, sensor,
+                       max_resolution_m, product_level, availability, covers_area, date_windows)
+    if isinstance(asked, dict):
+        return asked
     result = await run_search(
-        cat, windows, area,
-        collections=resolved.collections if (satellite or sensor) else None,
-        selections=resolved.selections,
-        wanted_availability=wanted_availability,
-        max_resolution_m=max_resolution_m,
-        covers_area=bool(covers_area),
-        product_words=resolved.products,
-        reasons_from=resolved.collections,
+        asked.cat, asked.windows, asked.area,
+        collections=asked.chosen,
+        selections=asked.resolved.selections,
+        wanted_availability=asked.wanted_availability,
+        max_resolution_m=asked.max_resolution_m,
+        covers_area=asked.covers_area,
+        product_words=asked.resolved.products,
+        reasons_from=asked.resolved.collections,
     )
-    if resolved.missing_products and result["status"] != "none_cover_the_area":
-        result["note"] += (
-            f" {', '.join(resolved.missing_products)} is not a level these satellites carry; "
-            f"they have {', '.join(_levels_held(resolved.collections))}."
-        )
-    return result
+    return _with_missing_levels(result, asked)
 
 
-async def run_search(
+async def count_scenes(
+    start_date: str | None = None,
+    end_date: str | None = None,
+    minx: float | None = None,
+    miny: float | None = None,
+    maxx: float | None = None,
+    maxy: float | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+    radius_km: float | None = None,
+    satellite: str | None = None,
+    sensor: str | None = None,
+    max_resolution_m: float | None = None,
+    product_level: str | None = None,
+    availability: str | None = None,
+    covers_area: bool | None = None,
+    date_windows: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """How many scenes a search matches, without fetching them: the same
+    request show_scenes takes, so the same arguments put them on the map."""
+    asked = await _ask(start_date, end_date, minx, miny, maxx, maxy, lat, lon, radius_km, satellite, sensor,
+                       max_resolution_m, product_level, availability, covers_area, date_windows)
+    if isinstance(asked, dict):
+        return asked
+    return _with_missing_levels(await run_count(asked), asked)
+
+
+@dataclasses.dataclass(frozen=True)
+class _Body:
+    """A catalogue search as the STAC API takes it, and what went into it."""
+
+    body: dict[str, Any]
+    clauses: list[dict[str, Any]]
+    coarser: list[names.Collection]
+    # True only when the resolution limit itself left nothing to search.
+    nothing_can_match: bool
+    want_cover: bool
+
+
+def _search_body(
     cat: list[names.Collection],
     windows: list[tuple[date, date]],
     area: dict[str, Any] | None,
@@ -658,18 +800,8 @@ async def run_search(
     wanted_availability: str | None = None,
     max_resolution_m: float | None = None,
     covers_area: bool = False,
-    product_words: list[str] | tuple[str, ...] = (),
-    reasons_from: list[names.Collection] | None = None,
-) -> dict[str, Any]:
-    """One catalogue search, shared by the agent's search_catalog and the
-    query form. `collections` None means every collection. `selections`
-    keeps only those exact SELECTION values, except in the collections
-    listed in `whole_ids`, which are searched whole: a query can ask for
-    Sentinel-2's Level-2A and every LISS-4 product at once. When more scenes
-    match than are returned, the STAC API counts them all: the result's
-    count, oldest and by_satellite cover every match."""
+) -> _Body:
     start, end = windows[0][0], max(e for _, e in windows)
-    filtered = collections is not None
 
     # A collection's record lists every resolution its scenes have, so one
     # coarser than the limit throughout cannot match and is left out of the
@@ -683,8 +815,6 @@ async def run_search(
         if max_resolution_m is not None and c.gsd_m is not None and c.gsd_m > max_resolution_m
     ]
     searched = [c for c in asked if c not in coarser]
-    # True only when the limit itself left nothing to search.
-    nothing_can_match = bool(coarser) and not searched
 
     body: dict[str, Any] = {
         **(area or {}),
@@ -718,6 +848,37 @@ async def run_search(
     if clauses:
         body["filter-lang"] = "cql2-json"
         body["filter"] = clauses[0] if len(clauses) == 1 else {"op": "and", "args": clauses}
+    return _Body(body, clauses, coarser, bool(coarser) and not searched, want_cover)
+
+
+async def run_search(
+    cat: list[names.Collection],
+    windows: list[tuple[date, date]],
+    area: dict[str, Any] | None,
+    *,
+    collections: list[names.Collection] | None,
+    selections: list[str] | tuple[str, ...] = (),
+    whole_ids: list[str] | tuple[str, ...] = (),
+    wanted_availability: str | None = None,
+    max_resolution_m: float | None = None,
+    covers_area: bool = False,
+    product_words: list[str] | tuple[str, ...] = (),
+    reasons_from: list[names.Collection] | None = None,
+) -> dict[str, Any]:
+    """One catalogue search, shared by the agent's show_scenes and the
+    query form. `collections` None means every collection. `selections`
+    keeps only those exact SELECTION values, except in the collections
+    listed in `whole_ids`, which are searched whole: a query can ask for
+    Sentinel-2's Level-2A and every LISS-4 product at once. When more scenes
+    match than are returned, the STAC API counts them all: the result's
+    count, oldest and by_satellite cover every match."""
+    filtered = collections is not None
+    built = _search_body(
+        cat, windows, area, collections=collections, selections=selections, whole_ids=whole_ids,
+        wanted_availability=wanted_availability, max_resolution_m=max_resolution_m, covers_area=covers_area,
+    )
+    body, clauses, coarser = built.body, built.clauses, built.coarser
+    nothing_can_match, want_cover = built.nothing_can_match, built.want_cover
 
     if nothing_can_match:
         # Every collection is coarser than the limit: nothing can match, and
@@ -762,34 +923,18 @@ async def run_search(
     result: dict[str, Any] = {
         "status": "ok",
         "source": "catalogue",
-        "searched": {
-            "satellites": sorted({f"{c.satellite} {c.sensor}" for c in collections or []}) if filtered else "all",
-            "dates": _windows_said(windows),
-            "area": "circle" if area and "intersects" in area else "box" if area else "everywhere",
-        },
+        "searched": _said(collections, windows, area, selections, product_words, wanted_availability, want_cover),
         "returned": len(scenes),
         "count": f"{len(scenes):,}+" if more else len(scenes),
         "more_available": more,
         "availability_summary": dict(Counter(s["availability"] or "Unknown" for s in scenes)),
         "by_satellite": dict(per_sat.most_common()),
-        "note": "The STAC API is updated weekly; scenes from the last few days may not be in it yet.",
+        "note": _recent_note(windows),
         "scenes": scenes,
     }
     # The search itself, so the Scenes tab can ask for this result's counts
     # and its other pages (whole.py). None when nothing could be searched.
     result["search"] = None if nothing_can_match else {k: body[k] for k in _SEARCH_KEYS if k in body}
-    if selections:
-        result["searched"]["product_level"] = list(product_words)
-    if len(windows) > 1:
-        # The windows themselves, so an answer can say what it covered and a
-        # check can see how the question was read.
-        result["searched"]["date_windows"] = [
-            {"start_date": s.isoformat(), "end_date": e.isoformat()} for s, e in windows
-        ]
-    if wanted_availability:
-        result["searched"]["availability"] = _availability_label(wanted_availability)
-    if want_cover:
-        result["searched"]["covers_area"] = True
     if not more:
         result["total"] = len(scenes)
     if want_cover and not nothing_can_match and not scenes:
@@ -816,6 +961,8 @@ async def run_search(
         })
     elif (why := _nothing_found(reasons_from if reasons_from is not None else collections or cat, windows)) is not None:
         result.update(why)
+    elif result["search"] is not None and not want_cover and (why := await _why_none_here(result["search"])) is not None:
+        result.update(why)
     if more and result["search"] is not None:
         counted = await _count_matches(result["search"], by_id)
         if counted is None:
@@ -826,10 +973,17 @@ async def run_search(
             result.update(count=counted["total"], total=counted["total"], by_satellite=counted["by_satellite"])
             if counted["oldest"]:
                 result["oldest"] = counted["oldest"]
-            # Availability is read from each scene, so it is known only for
-            # the scenes returned.
-            result["availability_of_newest"] = result.pop("availability_summary")
-            result["note"] += f" availability_of_newest covers only the newest {len(scenes):,} scenes."
+            whole = await _availability_counts(result["search"])
+            if whole is not None:
+                result["availability_summary"] = whole
+            else:
+                # Read from each scene returned, when the STAC API cannot count it.
+                result["availability_of_newest"] = result.pop("availability_summary")
+                result["note"] += f" availability_of_newest covers only the newest {len(scenes):,} scenes."
+            result["note"] += (
+                f" All {counted['total']:,} are in the Scenes tab, newest first; its date window and "
+                "satellite rows reach every one of them, and the map shows the ones chosen there."
+            )
     return result
 
 
@@ -853,13 +1007,29 @@ async def _count_matches(search: dict[str, Any], by_id: dict[str, names.Collecti
     except httpx.HTTPError:
         return None
     got = {a["name"]: a for a in data.get("aggregations") or []}
+    oldest = (got.get("datetime_min") or {}).get("value")
+    return {
+        "status": "ok",
+        "total": (got.get("total_count") or {}).get("value", 0),
+        "oldest": _pass_date(oldest),
+        "by_satellite": _per_collection(got.get("collection_frequency"), by_id),
+    }
+
+
+def _pass_date(stamp: str | None) -> str | None:
+    """An RFC 3339 time as a scene's date of pass, "05-Mar-2017"."""
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).strftime("%d-%b-%Y") if stamp else None
+
+
+def _per_collection(agg: dict[str, Any] | None, by_id: dict[str, names.Collection]) -> dict[str, int]:
+    """Scenes per satellite and sensor from a collection_frequency count."""
     # NovaSAR's "All" collection repeats scenes of the named NovaSAR products;
     # it counts only for a satellite none of whose named collections has
     # scenes in this search.
     named: Counter[str] = Counter()
     covered: set[str] = set()
     catch_all: list[tuple[str, str, int]] = []
-    for b in (got.get("collection_frequency") or {}).get("buckets") or []:
+    for b in (agg or {}).get("buckets") or []:
         c = by_id.get(b["key"])
         label = f"{c.satellite} {c.sensor}" if c else str(b["key"])
         satellite = c.satellite if c else label
@@ -871,13 +1041,185 @@ async def _count_matches(search: dict[str, Any], by_id: dict[str, names.Collecti
     for satellite, label, n in catch_all:
         if satellite not in covered:
             named[label] += n
-    oldest = (got.get("datetime_min") or {}).get("value")
-    return {
+    return dict(named.most_common())
+
+
+# A count spanning this many months or fewer is split by month, a longer one
+# by year.
+_COUNT_BY_MONTH_UP_TO = 24
+
+SHOW_HINT = (
+    "Answer with these numbers. If the user then says yes or asks to see these scenes, call show_scenes with the "
+    "same arguments."
+)
+
+
+async def _count_with(search: dict[str, Any], clause: dict[str, Any]) -> int | None:
+    """How many scenes the search matches with one more filter clause."""
+    body = {**search, "filter-lang": "cql2-json",
+            "filter": {"op": "and", "args": [search["filter"], clause]} if search.get("filter") else clause}
+    try:
+        data = await _stac("POST", "/aggregate", timeout=75, json={**body, "aggregations": ["total_count"]})
+    except httpx.HTTPError:
+        return None
+    got = {a["name"]: a for a in data.get("aggregations") or []}
+    return (got.get("total_count") or {}).get("value")
+
+
+async def run_count(asked: _Asked) -> dict[str, Any]:
+    """Every scene a search matches, counted by the STAC API without fetching
+    any: the total, the oldest and newest, and the split by satellite, by
+    product, by month or year, and by availability."""
+    built = _search_body(
+        asked.cat, asked.windows, asked.area, collections=asked.chosen, selections=asked.resolved.selections,
+        wanted_availability=asked.wanted_availability, max_resolution_m=asked.max_resolution_m,
+        covers_area=asked.covers_area,
+    )
+    out: dict[str, Any] = {
         "status": "ok",
-        "total": (got.get("total_count") or {}).get("value", 0),
-        "oldest": datetime.fromisoformat(oldest.replace("Z", "+00:00")).strftime("%d-%b-%Y") if oldest else None,
-        "by_satellite": dict(named.most_common()),
+        "searched": _said(asked.chosen, asked.windows, asked.area, asked.resolved.selections,
+                          asked.resolved.products, asked.wanted_availability, built.want_cover),
+        "note": _recent_note(asked.windows),
     }
+    if built.nothing_can_match:
+        finest = min(c.gsd_m for c in built.coarser if c.gsd_m is not None)
+        out.update(count=0, why_empty=(
+            [f"{c.satellite} {c.sensor} is {c.gsd_m:g} m at its finest" for c in built.coarser]
+            if asked.chosen is not None
+            else [f"no satellite in the STAC API is finer than {asked.max_resolution_m:g} m; the finest is {finest:g} m"]
+        ), hint="Say this reason in the answer; do not report an empty result on its own.")
+        return out
+
+    search = {k: built.body[k] for k in _SEARCH_KEYS if k in built.body}
+    start, end = asked.windows[0][0], max(e for _, e in asked.windows)
+    by_month = (end.year - start.year) * 12 + end.month - start.month + 1 <= _COUNT_BY_MONTH_UP_TO
+    try:
+        data = await _stac("POST", "/aggregate", timeout=75, json={
+            **search,
+            "aggregations": ["total_count", "datetime_min", "datetime_max", "datetime_frequency",
+                             "collection_frequency", "platform_selection_datetime_frequency"],
+            "datetime_frequency_interval": "month" if by_month else "year",
+        })
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 400:
+            return {"status": "too_broad", "error": TOO_BIG_TO_COUNT, "hint": TOO_BIG_HINT}
+        return {"status": "error", "error": f"STAC API count failed: {exc}"}
+    except httpx.HTTPError as exc:
+        return {"status": "error", "error": f"STAC API count failed: {exc}"}
+    got = {a["name"]: a for a in data.get("aggregations") or []}
+    total = (got.get("total_count") or {}).get("value", 0)
+    out["count"] = total
+    if not total:
+        if (why := _nothing_found(asked.resolved.collections, asked.windows)) is not None:
+            out.update(why)
+        elif (why := await _why_none_here(search)) is not None:
+            out.update(why)
+        return out
+
+    by_product: Counter[str] = Counter()
+    by_level: Counter[str] = Counter()
+    holder = {s: c for c in asked.cat for s in c.products}
+    # A product the catalogue's lists miss still starts with its satellite and
+    # sensor; the longest such start wins.
+    starts = sorted(asked.cat, key=lambda c: -len(f"{c.satellite}_{c.sensor}"))
+
+    def level(selection: str) -> str:
+        c = holder.get(selection) or next(
+            (c for c in starts if selection.startswith(f"{c.satellite}_{c.sensor}")), None)
+        return names.level_of(c, selection) if c is not None else ""
+
+    for platform in (got.get("platform_selection_datetime_frequency") or {}).get("buckets") or []:
+        for product in platform.get("buckets") or []:
+            by_product[str(product["key"]).replace("_", " ")] += product["frequency"]
+            if lv := level(str(product["key"])):
+                by_level[lv] += product["frequency"]
+    periods = {
+        str(b["key"])[:7 if by_month else 4]: b["frequency"]
+        for b in (got.get("datetime_frequency") or {}).get("buckets") or [] if b.get("frequency")
+    }
+    out.update({
+        "oldest": _pass_date((got.get("datetime_min") or {}).get("value")),
+        "newest": _pass_date((got.get("datetime_max") or {}).get("value")),
+        "by_satellite": _per_collection(got.get("collection_frequency"), {c.id: c for c in asked.cat}),
+        "by_product": dict(by_product.most_common()),
+        "by_month" if by_month else "by_year": periods,
+    })
+    by_sat = out["by_satellite"]
+    if len(by_sat) > 1 and len(by_level) > 1:
+        # Each level's scenes across every satellite counted.
+        out["by_level"] = dict(by_level.most_common())
+    if not asked.wanted_availability:
+        if (whole := await _availability_counts(search)) is not None:
+            out["availability"] = whole
+    out["hint"] = SHOW_HINT
+    return out
+
+
+async def _why_none_here(search: dict[str, Any]) -> dict[str, Any] | None:
+    """Why a search over an area found nothing: whether the same satellites,
+    products and dates have scenes anywhere else. None when the search had no
+    area or the STAC API could not count it."""
+    if "bbox" not in search and "intersects" not in search:
+        return None
+    anywhere = {k: v for k, v in search.items() if k not in ("bbox", "intersects")}
+    try:
+        data = await _stac("POST", "/aggregate", timeout=75, json={
+            **anywhere, "aggregations": ["total_count", "datetime_max"]})
+    except httpx.HTTPError:
+        return None
+    got = {a["name"]: a for a in data.get("aggregations") or []}
+    total = (got.get("total_count") or {}).get("value") or 0
+    newest = _pass_date((got.get("datetime_max") or {}).get("value"))
+    reason = (
+        f"{total:,} scenes match the same satellites, products and dates elsewhere"
+        + (f", the newest on {newest}" if newest else "")
+        + ", and none of them covers this area"
+        if total else
+        "no scene in the catalogue matches these satellites, products and dates anywhere"
+    )
+    return {"why_empty": [reason], "hint": "Say this reason in the answer; do not report an empty result on its own."}
+
+
+async def _availability_counts(search: dict[str, Any]) -> dict[str, int] | None:
+    """Every scene a search matches, counted per availability by the STAC API;
+    None when one of the counts failed."""
+    values = list(Availability)
+    counted = await asyncio.gather(*(
+        _count_with(search, {"op": "=", "args": [{"property": "bhoonidhi:availability"}, a.value]})
+        for a in values
+    ))
+    if any(n is None for n in counted):
+        return None
+    return {a.label: n for a, n in zip(values, counted, strict=True) if n}
+
+
+def _said(
+    collections: list[names.Collection] | None,
+    windows: list[tuple[date, date]],
+    area: dict[str, Any] | None,
+    selections: list[str] | tuple[str, ...],
+    product_words: list[str] | tuple[str, ...],
+    wanted_availability: str | None,
+    want_cover: bool,
+) -> dict[str, Any]:
+    """What a search covered, in the words an answer repeats."""
+    said: dict[str, Any] = {
+        "satellites": sorted({f"{c.satellite} {c.sensor}" for c in collections or []})
+        if collections is not None else "all",
+        "dates": _windows_said(windows),
+        "area": "circle" if area and "intersects" in area else "box" if area else "everywhere",
+    }
+    if selections:
+        said["product_level"] = list(product_words)
+    if len(windows) > 1:
+        # The windows themselves, so an answer can say what it covered and a
+        # check can see how the question was read.
+        said["date_windows"] = [{"start_date": s.isoformat(), "end_date": e.isoformat()} for s, e in windows]
+    if wanted_availability:
+        said["availability"] = _availability_label(wanted_availability)
+    if want_cover:
+        said["covers_area"] = True
+    return said
 
 
 # --- hand-off ----------------------------------------------------------------
@@ -949,7 +1291,7 @@ _MODEL_SAMPLE = 10
 
 def for_model(name: str, result: Any) -> str:
     """A tool result as the text the model reads."""
-    if name == "search_catalog" and isinstance(result, dict) and "scenes" in result:
+    if name in SHOWING and isinstance(result, dict) and "scenes" in result:
         slim = {k: v for k, v in result.items() if k not in ("scenes", "search")}
         if isinstance(slim.get("count"), str) and "oldest" in slim:
             # A count that reads "N+" could not be made: "oldest" is then the
@@ -959,6 +1301,8 @@ def for_model(name: str, result: Any) -> str:
             {k: s.get(k) for k in ("id", "date_of_pass", "selection", "availability")}
             for s in result["scenes"][:_MODEL_SAMPLE]
         ]
+        if not result["scenes"]:
+            slim["map"] = "Nothing matched, so the map still shows the scenes it showed before this search."
         return json.dumps(slim, default=str)
     return json.dumps(result, default=str)
 
@@ -988,7 +1332,8 @@ _NAMES = {
     },
     "sensor": {
         "type": "string",
-        "description": "Sensor exactly as the user wrote it, e.g. 'LISS-4', 'AWiFS', 'SAR'. Optional.",
+        "description": "Sensor exactly as the user wrote it, e.g. 'LISS-4', 'AWiFS', 'SAR'. Optional; omit "
+                       "it when the user asks for all or every satellite.",
     },
 }
 
@@ -1019,62 +1364,102 @@ def registry() -> tuple[list[dict], dict[str, Tool]]:
     impls: dict[str, Tool] = {"resolve_location": resolve_location}
     if not stac_enabled():
         return specs, impls
+    # Imported here because inventory imports this module.
+    from . import inventory
+
+    search_args = {
+        **_DATES,
+        **_AREA,
+        **_NAMES,
+        # Keep this name and description short: as "max_gsd_m" with a
+        # sentence of explanation, it stopped gpt-oss from calling the
+        # tool at all.
+        "max_resolution_m": {
+            "type": "number",
+            "description": "Optional. Keep scenes at or finer than this, in metres.",
+        },
+        "product_level": {
+            "type": "string",
+            "description": "Optional. Product level as the user wrote it, e.g. 'Level-2A', "
+                           "'L2A', 'GRD', 'SLC', 'RSLC'. Only scenes of that level come back.",
+        },
+        "availability": {
+            "type": "string",
+            "description": "Optional. 'Ready' for scenes that can be downloaded now, "
+                           "'On order' for scenes that must be ordered first.",
+        },
+        "covers_area": {
+            "type": "boolean",
+            "description": "Optional. True when the user wants scenes covering the WHOLE "
+                           "area, not scenes that only overlap part of it.",
+        },
+        "date_windows": {
+            "type": "array",
+            "description": "Optional. Use INSTEAD of start_date/end_date when the user asks "
+                           "for a repeating period rather than one continuous span: 'May of "
+                           "each year for the last 10 years' is 10 windows, one per May, NOT "
+                           "2016-05-01 to 2026-05-31. Same for a season each year.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "start_date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "end_date": {"type": "string", "description": "YYYY-MM-DD"},
+                },
+                "required": ["start_date", "end_date"],
+            },
+        },
+    }
     specs += [
         _spec(
-            "search_catalog",
-            "Search the scene catalogue: every scene over an area and date range, "
-            "newest first, up to 1,000. Give the area as a box (minx, miny, maxx, "
-            "maxy) or a circle (lat, lon, radius_km). Pass satellite, sensor and "
-            "product level names exactly as the user wrote them; the catalogue "
+            "show_scenes",
+            "Put the scenes a search matches on the map, newest first, with every match counted: the "
+            "Scenes tab reaches all of them however many there are. Use it when the user wants to see "
+            "scenes: they ask in any words to show, find, load, plot, map or browse them, say yes to "
+            "your offer to show them, type a search on its own ('Sentinel-2 over Delhi in August "
+            "2026'), or filter or narrow the scenes already on the map ('only the Ready ones', "
+            "'filter to the sensors finer than 10 m'). It replaces the scenes on the map; a "
+            "question about the scenes already shown ('why isn't Sentinel-1C there?') is answered "
+            "with count_scenes, never with this. "
+            "Give the area as a box (minx, miny, maxx, maxy) or a circle (lat, lon, radius_km). Pass "
+            "satellite, sensor and product level names exactly as the user wrote them; the catalogue "
             "resolves them.",
-            {
-                **_DATES,
-                **_AREA,
-                **_NAMES,
-                # Keep this name and description short: as "max_gsd_m" with a
-                # sentence of explanation, it stopped gpt-oss from calling the
-                # tool at all.
-                "max_resolution_m": {
-                    "type": "number",
-                    "description": "Optional. Keep scenes at or finer than this, in metres.",
-                },
-                "product_level": {
-                    "type": "string",
-                    "description": "Optional. Product level as the user wrote it, e.g. 'Level-2A', "
-                                   "'L2A', 'GRD', 'SLC', 'RSLC'. Only scenes of that level come back.",
-                },
-                "availability": {
-                    "type": "string",
-                    "description": "Optional. 'Ready' for scenes that can be downloaded now, "
-                                   "'On order' for scenes that must be ordered first.",
-                },
-                "covers_area": {
-                    "type": "boolean",
-                    "description": "Optional. True when the user wants scenes covering the WHOLE "
-                                   "area, not scenes that only overlap part of it.",
-                },
-                "date_windows": {
-                    "type": "array",
-                    "description": "Optional. Use INSTEAD of start_date/end_date when the user asks "
-                                   "for a repeating period rather than one continuous span: 'May of "
-                                   "each year for the last 10 years' is 10 windows, one per May, NOT "
-                                   "2016-05-01 to 2026-05-31. Same for a season each year.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "start_date": {"type": "string", "description": "YYYY-MM-DD"},
-                            "end_date": {"type": "string", "description": "YYYY-MM-DD"},
-                        },
-                        "required": ["start_date", "end_date"],
-                    },
-                },
-            },
+            search_args,
             ["start_date", "end_date"],
         ),
         _spec(
-            "list_collections",
-            "List every satellite in the catalogue with its sensors and the dates covered.",
-            {},
+            "count_scenes",
+            "Count the scenes a search matches without putting anything on the map: the total, the "
+            "oldest and newest, and the split by satellite, product, month or year, and availability. "
+            "Use it for questions about whether there is imagery or how much ('is there', 'how many', "
+            "'how far back', 'what is available'), and for questions about the scenes already on the "
+            "map ('why isn't Sentinel-1C there?', 'how many of them are Ready?'). It takes the same "
+            "arguments as show_scenes, so the same arguments then put those scenes on the map.",
+            search_args,
+            ["start_date", "end_date"],
+        ),
+        _spec(
+            "list_products",
+            "What the archive offers, without searching or touching the map: each satellite, sensor "
+            "and product with its resolution, its dates, its access and how many scenes the catalogue "
+            "holds. Use it for which satellites, sensors or products exist, which are finer than a "
+            "resolution, which are free, or what a product is. It only answers; when the same message "
+            "also asks to filter, show or find scenes, call show_scenes in the same turn. Every "
+            "argument is optional.",
+            {
+                **_NAMES,
+                "max_resolution_m": {
+                    "type": "number",
+                    "description": "Optional. Only products at or finer than this, in metres.",
+                },
+                "product": {
+                    "type": "string",
+                    "description": "Optional. Product words as the user wrote them, e.g. 'tiles', 'L2A', 'GRD'.",
+                },
+                "access": {
+                    "type": "string",
+                    "description": "Optional. 'free', 'on order' or 'paid'.",
+                },
+            },
             [],
         ),
         _spec(
@@ -1094,5 +1479,18 @@ def registry() -> tuple[list[dict], dict[str, Tool]]:
             ["start_date", "end_date"],
         ),
     ]
-    impls.update({"search_catalog": search_catalog, "list_collections": list_collections, "bhd_command": bhd_command})
+    impls.update({
+        "show_scenes": search_catalog,
+        "count_scenes": count_scenes,
+        "list_products": inventory.list_products,
+        "bhd_command": bhd_command,
+    })
     return specs, impls
+
+
+# Tool names earlier versions used, by the name the model knows them by now:
+# saved conversations replay them as memory.
+RENAMED = {"search_catalog": "show_scenes", "list_collections": "list_products"}
+
+# The tools whose results put scenes on the map, under every name they had.
+SHOWING = frozenset({"show_scenes", "search_catalog"})

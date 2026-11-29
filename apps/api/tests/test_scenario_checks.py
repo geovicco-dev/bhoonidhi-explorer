@@ -4,7 +4,22 @@ from __future__ import annotations
 
 import pytest
 
-from scenarios.checks import _searched_near, start_year_said
+from scenarios.checks import (
+    Run,
+    TurnRun,
+    _searched_near,
+    filler_in,
+    gsd_at_most,
+    kept_off_map,
+    months,
+    plain_voice,
+    put_on_map,
+    pushed_back,
+    searched_every_satellite,
+    searched_with_no_area,
+    start_year_said,
+    years,
+)
 
 
 @pytest.mark.parametrize("answer", [
@@ -56,3 +71,98 @@ DELHI_POINT = (77.209, 28.6139)
 ])
 def test_a_search_covers_the_named_place_only_when_its_area_holds_it(args, covered):
     assert _searched_near(args, *DELHI_POINT) is covered
+
+
+def _run(*searches: tuple[dict, dict], answer: str = "") -> Run:
+    events: list[dict] = []
+    for args, result in searches:
+        events += [{"type": "tool_call", "name": "search_catalog", "arguments": args},
+                   {"type": "tool_result", "name": "search_catalog", "result": result}]
+    events.append({"type": "answer", "text": answer})
+    return Run(turns=[TurnRun(prompt="q", events=events)])
+
+
+CIRCLE = {"lat": 16.52, "lon": 80.67, "radius_km": 10, "start_date": "2017-01-01", "end_date": "2017-12-31"}
+
+
+def test_every_satellite_passes_only_when_the_tool_ran_it():
+    assert searched_every_satellite()(_run((CIRCLE, {"status": "ok", "count": 1310}))) is None
+    refused = searched_every_satellite()(_run((CIRCLE, {"status": "too_broad"})))
+    assert refused is not None and "refused" in refused
+    named = searched_every_satellite()(_run(({**CIRCLE, "sensor": "AWiFS"}, {"status": "ok"})))
+    assert named is not None and "named a satellite or sensor" in named
+    assert searched_every_satellite()(_run()) == "no catalogue search ran"
+
+
+def test_no_area_passes_only_for_a_search_without_one():
+    everywhere = {"sensor": "AWiFS", "start_date": "2017-01-01", "end_date": "2017-12-31"}
+    assert searched_with_no_area()(_run((everywhere, {"status": "ok"}))) is None
+    assert searched_with_no_area()(_run((CIRCLE, {"status": "ok"}))) == "every search was given an area"
+
+
+def test_a_pushback_is_no_search_or_one_the_tool_refused():
+    assert pushed_back()(_run(answer="Name a satellite.")) is None
+    assert pushed_back()(_run(({}, {"status": "too_broad"}))) is None
+    ran = pushed_back()(_run(({}, {"status": "ok", "count": 50194})))
+    assert ran == "a search ran and found 50194 scenes"
+
+
+def _turn(tool: str, args: dict, result: dict, prompt: str = "q") -> TurnRun:
+    return TurnRun(prompt=prompt, events=[
+        {"type": "tool_call", "name": tool, "arguments": args},
+        {"type": "tool_result", "name": tool, "result": result},
+        {"type": "answer", "text": "a"},
+    ])
+
+
+SCENE = {"id": "x", "date_of_pass": "2023-03-01", "gsd_m": 5.8}
+
+
+def test_a_count_keeps_the_map_alone_and_a_show_puts_scenes_on_it():
+    count = _turn("count_scenes", CIRCLE, {"status": "ok", "count": 12, "by_month": {"2017-03": 12}})
+    show = _turn("show_scenes", CIRCLE, {"status": "ok", "count": 1, "scenes": [SCENE]}, prompt="show them")
+    run = Run(turns=[count, show])
+    assert kept_off_map(turn=0)(run) is None and put_on_map()(run) is None
+    assert kept_off_map()(run) == "1 scenes went on the map for 'show them'"
+    assert put_on_map()(Run(turns=[count])) == "nothing went on the map (count_scenes)"
+    # A saved turn from before the rename puts scenes on the map too.
+    old = _turn("search_catalog", CIRCLE, {"status": "ok", "count": 1, "scenes": [SCENE]})
+    assert put_on_map()(Run(turns=[old])) is None
+
+
+def test_the_date_and_resolution_checks_read_a_count_by_its_numbers():
+    by_month = Run(turns=[_turn("count_scenes", CIRCLE, {"status": "ok", "by_month": {"2017-05": 3, "2017-06": 2}})])
+    assert months(5, 6)(by_month) is None
+    assert months(5)(by_month) == "the count holds scenes from Jun, outside May"
+    assert years(2017, 2017)(by_month) is None and years(2018, 2020)(by_month) is not None
+    # By year, only date windows can show the months searched.
+    windows = {**CIRCLE, "date_windows": [{"start_date": "2016-05-01", "end_date": "2016-05-31"},
+                                          {"start_date": "2017-05-01", "end_date": "2017-05-31"}]}
+    by_year = Run(turns=[_turn("count_scenes", windows, {"status": "ok", "by_year": {"2016": 4, "2017": 3}})])
+    assert months(5)(by_year) is None
+    whole = Run(turns=[_turn("count_scenes", CIRCLE, {"status": "ok", "by_year": {"2017": 9}})])
+    assert months(5)(whole) == "the count spans whole years, not only May"
+    assert gsd_at_most(5.0)(whole) == "the count had no limit at 5.0 m (max_resolution_m None)"
+    fine = Run(turns=[_turn("count_scenes", {**CIRCLE, "max_resolution_m": 5}, {"status": "ok"})])
+    assert gsd_at_most(5.0)(fine) is None
+
+
+# Answers from his own test conversation of 29 Nov 2026, and the same facts
+# written plainly.
+def test_the_voice_check_catches_the_filler_he_flagged():
+    flagged = {
+        "Sentinel-1C has no SLC scenes over the Shimla area. The search returned zero results and no reason was given.":
+            "talk about the tools",
+        "I searched the Shimla area as a box. I can run the search again for a different area.": "an offer to do more",
+        "Tell me if you want a narrower area or date range, or if you want the download commands.": "an offer to do more",
+        "**Availability:** all 128 are Ready, so they download now.": "a bold label",
+        "If you want, I can search a wider area or the GRD product for Sentinel-1C.": "an offer to do more",
+    }
+    for text, kind in flagged.items():
+        assert any(h.startswith(kind) for h in filler_in(text)), text
+    plain = ("Sentinel-1C has no SLC scenes over Shimla in 2026. It has 11 SLC scenes from this year, the "
+             "newest on 6 November, all outside this area. The 128 Sentinel-1A and Sentinel-1D scenes are on the map.")
+    assert filler_in(plain) == []
+    run = Run(turns=[TurnRun(prompt="q", events=[{"type": "answer", "text": plain}]),
+                     TurnRun(prompt="q", events=[{"type": "answer", "text": "Let me know if you need more."}])])
+    assert plain_voice()(run) == "turn 1 answer has an offer to do more ('Let me know')"
