@@ -54,3 +54,8 @@ def selections(path: Path | None = None) -> dict[str, tuple[str, ...]]:
                 key = f"{satellite.get('satellite')}_{meta.get('sensor')}"
                 out.setdefault(key, []).append(disp_name)
     return {k: tuple(dict.fromkeys(v)) for k, v in out.items()}
+
+
+def satellites(path: Path | None = None) -> list[str]:
+    """Every satellite name the portal uses, spelled as `bhd` spells it."""
+    return [str(s["satellite"]) for s in read(path) if s.get("satellite")]

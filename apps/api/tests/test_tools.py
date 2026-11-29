@@ -131,6 +131,7 @@ def no_archive_cache(monkeypatch):
     """The tests describe a catalogue of their own, so the developer's real
     `bhd` cache must not feed product levels into them."""
     monkeypatch.setattr(tools.archive, "selections", lambda *a, **k: {})
+    monkeypatch.setattr(tools.archive, "satellites", lambda *a, **k: [])
 
 
 def test_only_catalogue_tools_are_offered(monkeypatch):
@@ -392,6 +393,66 @@ def test_the_archive_supplies_levels_a_sample_would_miss(monkeypatch):
     # A collection the archive does not mention keeps what its items showed.
     assert cat["resourcesat-2-liss4-mx23"].products == ("ResourceSat-2_LISS4(MX23)_L2",)
     assert seen == []
+
+
+def _rate_limited(monkeypatch, turned_away: set[str], times: int):
+    """A fake catalogue that answers 429 to the first `times` sample reads of
+    each collection in `turned_away`, and counts the reads in flight."""
+    tries: dict[str, int] = {}
+    flight = {"now": 0, "most": 0}
+    real = httpx.AsyncClient
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/collections":
+            return httpx.Response(200, json=COLLECTIONS)
+        body = json.loads(request.content)
+        cid = body["collections"][0]
+        flight["now"] += 1
+        flight["most"] = max(flight["most"], flight["now"])
+        await asyncio.sleep(0)
+        flight["now"] -= 1
+        tries[cid] = tries.get(cid, 0) + 1
+        if cid in turned_away and tries[cid] <= times:
+            return httpx.Response(429, headers={"Retry-After": "1"})
+        sels = SELECTIONS.get(cid, [])
+        if (body.get("filter") or {}).get("op") == "=":
+            sels = [s for s in sels if s == body["filter"]["args"][1]]
+        return httpx.Response(200, json={"features": [{"properties": {"SELECTION": s}} for s in sels]})
+
+    monkeypatch.setattr(settings, "stac_api_url", "http://stac.test")
+    monkeypatch.setattr(tools, "_catalogue_cache", None)
+    monkeypatch.setattr(tools, "_retry_after", lambda r: 0.0)
+    monkeypatch.setattr(tools.httpx, "AsyncClient",
+                        lambda *a, **k: real(*a, **{**k, "transport": httpx.MockTransport(handler)}))
+    return tries, flight
+
+
+def test_a_sample_read_turned_away_as_too_many_is_tried_again(monkeypatch):
+    tries, _ = _rate_limited(monkeypatch, {"sentinel-2b-msi"}, times=2)
+    cat = {c.id: c for c in asyncio.run(tools.catalogue())}
+    assert cat["sentinel-2b-msi"].satellite == "Sentinel-2B"
+    assert cat["sentinel-2b-msi"].products == ("Sentinel-2B_MSI_Level-1C", "Sentinel-2B_MSI_Level-2A")
+    assert tries["sentinel-2b-msi"] >= 3
+    assert tools._catalogue_cache is not None
+
+
+def test_a_catalogue_load_with_a_failed_read_keeps_portal_names_and_is_not_kept(monkeypatch):
+    _rate_limited(monkeypatch, {"sentinel-2b-msi"}, times=99)
+    monkeypatch.setattr(tools.archive, "satellites", lambda *a, **k: ["Sentinel-2B", "ResourceSat-2"])
+    cat = {c.id: c for c in asyncio.run(tools.catalogue())}
+    # The portal's spelling, not "SENTINEL-2B".
+    assert cat["sentinel-2b-msi"].satellite == "Sentinel-2B"
+    # The next call reads the catalogue again rather than keep the gap.
+    assert tools._catalogue_cache is None
+
+
+def test_the_catalogue_load_reads_a_few_collections_at_a_time(monkeypatch):
+    monkeypatch.setitem(COLLECTIONS, "collections", [
+        _collection(f"c-{i}", f"sat-{i}", "MSI", 10.0, "2020-01-01") for i in range(30)
+    ])
+    _, flight = _rate_limited(monkeypatch, set(), times=0)
+    asyncio.run(tools.catalogue())
+    assert 1 <= flight["most"] <= tools._LOAD_READS_AT_ONCE
 
 
 def test_product_level_filters_on_exact_selection_values(fake_stac):

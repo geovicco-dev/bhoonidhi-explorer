@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Every satellite keeps its name and its product levels when the STAC API is busy as the explorer starts. The explorer used to read all 79 collections at once, the STAC API turned some of those reads away as too many, and those collections showed upper-case names such as SENTINEL-2A with no product levels until the next restart, so a Level-2A search found nothing there. It now reads eight at a time, tries a turned-away read again after the wait the STAC API asks for, takes satellite names from bhd's product list when a read still fails, and reads the catalogue again on the next search instead of keeping the gaps.
+
 ## [0.4.0] - 2026-11-27
 
 ### Added
