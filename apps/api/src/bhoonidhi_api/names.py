@@ -11,7 +11,9 @@ level that matches wins:
 4. a sensor written where a satellite was expected: "LISS-3", "MODIS" -> the
    satellites carrying it;
 5. the start of a brand, when only one brand starts that way: "carto";
-6. a satellite and a sensor in one string: "NISAR SAR", "Sentinel-2 MSI".
+6. a satellite and a sensor in one string: "NISAR SAR", "Sentinel-2 MSI";
+7. a kind of sensor or a part of the spectrum, from the keywords the STAC
+   API's collection records carry: "thermal", "optical", "microwave".
 
 Common alternative names (IRS-P6, RISAT-1A, Oceansat-3, S2, L8, LISS-IV, OLI)
 are rewritten to the catalogue's names first. Several names can be joined with
@@ -44,6 +46,14 @@ class Collection:
     # can hold several product levels, so this is what a level filter matches
     # against.
     products: tuple[str, ...] = ()
+    # The collection record's keywords from the STAC API, e.g. ("optical",
+    # "visible", "near infrared", "multispectral"), and the kind of sensor it
+    # names ("optical", "radar", ...). Empty when the record has none.
+    keywords: tuple[str, ...] = ()
+    sensing: str | None = None
+    # The sensor facts the record carries (bhoonidhi:product_levels, the eo
+    # and sar summaries, the library page), as the STAC API gives them.
+    facts: dict = field(default_factory=dict, compare=False, hash=False)
 
 
 def norm(text: str) -> str:
@@ -167,10 +177,35 @@ class Resolved:
     missing_products: list[str] = field(default_factory=list)
 
 
-def _sensor_match(term: str, catalogue: list[Collection]) -> list[Collection]:
+def _sensor_match(term: str, catalogue: list[Collection], keywords: bool = True) -> list[Collection]:
     t = SENSOR_ALIASES.get(term, term)
     stems = SENSOR_GROUPS.get(t, {t})
-    return [c for c in catalogue if norm(c.sensor) == t or _stem(c.sensor) in stems]
+    hits = [c for c in catalogue if norm(c.sensor) == t or _stem(c.sensor) in stems]
+    return hits or (_keyword_match(term, catalogue) if keywords else [])
+
+
+def _keyword_key(text: str) -> str:
+    return norm(text).replace("color", "colour")
+
+
+def _keyword_match(term: str, catalogue: list[Collection]) -> list[Collection]:
+    """The collections whose STAC API keywords hold a kind of sensor or a part
+    of the spectrum: "thermal", "optical", "microwave", "near infrared",
+    "C-band". A word on its own also matches the keywords it is part of, so
+    "infrared" reaches near, shortwave and thermal infrared."""
+    key = _keyword_key(term)
+    if not key:
+        return []
+
+    def has(c: Collection) -> bool:
+        for k in c.keywords:
+            if _keyword_key(k) == key:
+                return True
+            if key.isalpha() and key in {_keyword_key(w) for w in re.split(r"[\s-]+", k)}:
+                return True
+        return False
+
+    return [c for c in catalogue if has(c)]
 
 
 def _satellite_match(term: str, catalogue: list[Collection]) -> list[Collection]:
@@ -182,7 +217,7 @@ def _satellite_match(term: str, catalogue: list[Collection]) -> list[Collection]
         hits = [c for c in catalogue if key(c) == t]
         if hits:
             return hits
-    hits = _sensor_match(t, catalogue)
+    hits = _sensor_match(t, catalogue, keywords=False)
     if hits:
         return hits
     # A shortened brand, when only one brand starts that way: "carto".
@@ -190,7 +225,8 @@ def _satellite_match(term: str, catalogue: list[Collection]) -> list[Collection]
         brands = {_brand(norm(c.platform)) for c in catalogue if _brand(norm(c.platform)).startswith(t)}
         if len(brands) == 1:
             return _satellite_match(brands.pop(), catalogue)
-    return []
+    # A kind of sensor written where a satellite was expected: "thermal".
+    return _keyword_match(t, catalogue)
 
 
 def _satellite_and_sensor(term: str, catalogue: list[Collection]) -> list[Collection]:

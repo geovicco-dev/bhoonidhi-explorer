@@ -222,6 +222,12 @@ async def catalogue() -> list[names.Collection]:
         interval = (((c.get("extent") or {}).get("temporal") or {}).get("interval") or [[None, None]])[0]
         satellite = by_platform.get(platform) or platform.upper()
         sensor = (s.get("instruments") or [""])[0]
+        facts = {k: v for k, v in c.items() if k.startswith("bhoonidhi:")}
+        facts.update({k: v for k, v in s.items() if k.startswith(("eo:", "sar:"))})
+        library = next((lk["href"] for lk in c.get("links") or [] if lk.get("rel") == "describedby"
+                        and "/library/sensors/" in str(lk.get("href"))), None)
+        if library:
+            facts["library"] = library.rsplit("/", 1)[-1]
         out.append(names.Collection(
             id=c["id"],
             platform=platform,
@@ -234,6 +240,9 @@ async def catalogue() -> list[names.Collection]:
             # The portal's list, plus what the sample saw that the portal
             # no longer lists.
             products=tuple(dict.fromkeys([*from_archive.get(f"{satellite}_{sensor}", ()), *sels])),
+            keywords=tuple(c.get("keywords") or ()),
+            sensing=c.get("bhoonidhi:sensing"),
+            facts=facts,
         ))
     out = await _with_unlisted_bare_products(out)
     _catalogue_cache = out
@@ -529,7 +538,9 @@ def _unknown_names(resolved: names.Resolved, cat: list[names.Collection]) -> dic
         "status": "unknown_name",
         "error": f"Not a satellite or sensor in the STAC API: {', '.join(resolved.unknown)}.",
         "satellites": names.satellites(cat),
-        "hint": "Ask the user which of these they meant, or call list_products for their sensors.",
+        "hint": ("Ask the user which of these they meant, or call list_products for their sensors. When the word "
+                 "names a kind of data rather than a satellite or sensor (hyperspectral, lidar), read_library page "
+                 "not-in-archive says whether the archive holds it and where to find it."),
     }
 
 
@@ -1332,8 +1343,9 @@ _NAMES = {
     },
     "sensor": {
         "type": "string",
-        "description": "Sensor exactly as the user wrote it, e.g. 'LISS-4', 'AWiFS', 'SAR'. Optional; omit "
-                       "it when the user asks for all or every satellite.",
+        "description": "Sensor exactly as the user wrote it, e.g. 'LISS-4', 'AWiFS', 'SAR', or a kind of sensor or "
+                       "part of the spectrum, e.g. 'thermal', 'optical', 'microwave', 'near infrared'. Optional; "
+                       "omit it when the user asks for all or every satellite.",
     },
 }
 
@@ -1364,8 +1376,8 @@ def registry() -> tuple[list[dict], dict[str, Tool]]:
     impls: dict[str, Tool] = {"resolve_location": resolve_location}
     if not stac_enabled():
         return specs, impls
-    # Imported here because inventory imports this module.
-    from . import inventory
+    # Imported here because inventory and library import this module.
+    from . import inventory, library
 
     search_args = {
         **_DATES,
@@ -1478,14 +1490,40 @@ def registry() -> tuple[list[dict], dict[str, Tool]]:
             },
             ["start_date", "end_date"],
         ),
+        _spec(
+            "read_library",
+            "Read the remote sensing reference pages the STAC API publishes, with their sources. "
+            "Use it for every question about how remote sensing works or what something means: a "
+            "kind of sensor (optical, radar, thermal), bands and wavelengths, resolution, revisit, "
+            "product levels (L1C and L2A: processing-levels; GRD, SLC and NISAR's levels: sar-products), "
+            "which data suits a use such as floods or crops, data the archive does not hold (page "
+            "not-in-archive), and the tools around the archive. Give a page id from the list below, or "
+            "a satellite or sensor name for that sensor's bands or radar band, what each of its "
+            "products is and its uses, with sources. "
+            + _library_pages(),
+            {"page": {"type": "string", "description": "A page id, or a satellite or sensor name"}},
+            ["page"],
+        ),
     ]
     impls.update({
         "show_scenes": search_catalog,
         "count_scenes": count_scenes,
         "list_products": inventory.list_products,
         "bhd_command": bhd_command,
+        "read_library": library.read_library,
     })
     return specs, impls
+
+
+def _library_pages() -> str:
+    """The library's pages for the read_library description, from the index
+    read at start."""
+    from . import library
+
+    listed = library.topics()
+    if not listed:
+        return "The page list is still loading; give the topic in a few words."
+    return "Page ids: " + ", ".join(p["id"] for p in listed) + "."
 
 
 # Tool names earlier versions used, by the name the model knows them by now:

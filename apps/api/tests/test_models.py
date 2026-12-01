@@ -155,7 +155,7 @@ def test_strict_tools_stay_within_anthropics_limits_on_the_real_tool_specs(monke
     converted = models.anthropic_tools(specs)
     assert [t["name"] for t in converted] == [s["function"]["name"] for s in specs]
     strict = [t for t in converted if t.get("strict")]
-    assert [t["name"] for t in strict] == ["resolve_location", "show_scenes", "list_products"]
+    assert [t["name"] for t in strict] == ["resolve_location", "show_scenes", "list_products", "read_library"]
     assert sum(models.optional_count(t["input_schema"]) for t in strict) <= models.STRICT_OPTIONAL_MAX
 
     def objects(schema):

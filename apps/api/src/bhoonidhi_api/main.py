@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import geocode, inventory, limits, model_queue, models, query, sessions, tools, whole
+from . import geocode, inventory, library, limits, model_queue, models, query, sessions, tools, whole
 from .agent import run_agent
 from .config import settings
 
@@ -45,6 +45,9 @@ async def _warm() -> None:
     # A failed warm-up only means a slower first open of the form.
     with contextlib.suppress(Exception):
         await query.archive_list(await tools.catalogue())
+    # The library's pages, so the agent never waits for them.
+    with contextlib.suppress(Exception):
+        await library.load()
     # Then the scenes per product for the agent's product list, once a day.
     await inventory.keep_counted()
 

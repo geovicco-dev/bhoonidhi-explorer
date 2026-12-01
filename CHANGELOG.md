@@ -6,6 +6,11 @@
 
 - The agent answers questions without putting anything on the map. "What sensors are finer than 5 m?" or "what products does NISAR have?" gets a list of products with their resolution, dates, access and how many scenes the catalogue holds. "Is there Sentinel-2 over Delhi in August?" or "how many LISS-4 scenes over Shimla in 2023?" gets the count, split by satellite, product, month or year and availability, and leaves the map as it was.
 - A count's answer has a Show on map button, which puts exactly those scenes on the map straight away without asking the model again. Saying "yes", "show them", "plot those" or "put them on the map" does the same.
+- The agent answers questions about remote sensing from the STAC API's reference library, which quotes a source for every fact: what a sensor's bands or radar modes are, what a product level such as GRD or L2A means, how radar or thermal imaging works, and which data suits a use such as flood or crop mapping. It explains in plain words, says what each term means the first time it uses one, names which of the archive's satellites the answer applies to, and ends with links to the sources. For a use it gives the library's overview and points to the methods to read, without advice of its own.
+- A question that also asks about the archive, such as "what radar data is there for floods in Assam?", gets the archive's data first, from the product list or a count, and the explanation after it.
+- Asked for data the archive does not hold, such as hyperspectral images, lidar or NISAR's L-band radar, the agent says the archive does not hold it and names where that data can be found.
+- A search can name a kind of sensor or a part of the spectrum: "thermal scenes over Delhi" or "microwave data for Assam" finds the collections whose STAC API records carry that keyword.
+- The product list says what each sensor sees (optical, radar, thermal and so on), what each product level means, and links each product to its sensor's fact sheet.
 
 ### Changed
 
@@ -13,6 +18,10 @@
 - The agent searches broad requests instead of turning them down. Every satellite over a small area, a city or a month of all of India now runs, as does one sensor or one product with no area. Only every satellite over all of India, or with no area, across more than 20 years is turned down, with the ways to narrow it. The query form uses the same rule.
 - A question about the scenes on the map, such as "why isn't Sentinel-1C there?" or "how many are Ready?", is answered in the chat and the scenes stay on the map. A search that finds nothing never clears the map.
 - The agent's answers are short and plain. The answer comes first, numbers and dates are given as the catalogue holds them, there are no bold labels or headings, and an answer ends with its last fact instead of an offer to do more. The weekly-update note appears only when the newest scenes are asked for.
+- An answer no longer says that nothing was put on the map.
+- An answer has no bold text, and its links go only to addresses the archive or its library gave in the conversation, so it cannot show a source of its own making. A list of sources stays only when it links a real page.
+- An answer about remote sensing states its facts plainly and ends with the sources they come from, without mentioning the library behind it. When no source answers the question, the agent says it does not have the answer and points to the sources to check.
+- Facts in an answer carry small superscript numbers, such as [1,2], and each number opens the source it comes from. The sources list at the end of the answer is numbered to match and gives each source's title and publisher.
 
 ### Fixed
 
