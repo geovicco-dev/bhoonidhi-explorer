@@ -63,6 +63,8 @@ The agent never downloads: for data it returns the `bhd` commands the user
 runs on their own machine under their own Bhoonidhi login. Those commands
 search the live portal, so they can also find scenes newer than the STAC API has.
 
+Questions about remote sensing itself (what radar sees, what GRD or L2A means, which data suits flood mapping) are answered from the reference pages the STAC API publishes at `/library`, which the API reads once at start. Every fact in them quotes its source, and the answer carries numbered citations that link those sources. When the STAC API has no `/library`, the API logs a warning at start and the agent has no pages to answer such questions from.
+
 ## Prerequisites
 
 - **[uv](https://docs.astral.sh/uv/)** and Python ≥ 3.12.
@@ -112,7 +114,7 @@ cp .env.example .env      # the model, the STAC API, place search
 work against a STAC API of your own, build its data with
 [`bhoonidhi-stac`](https://github.com/geovicco-dev/bhoonidhi-stac), set
 `STAC_API_URL` to its STAC API in `apps/api/.env`, and restart the API. The
-API reads the collection list once at start.
+API reads the collection list and the reference pages once at start.
 
 ## Run
 
@@ -131,7 +133,7 @@ see `docs/self-hosting.md`.
 
 ```bash
 curl -s http://127.0.0.1:8787/health
-# -> {"status":"ok","tools":4,"catalogue":true}
+# -> {"status":"ok","tools":6,"catalogue":true}
 ```
 
 `catalogue: false` with `tools: 1` means `STAC_API_URL` is not set.
