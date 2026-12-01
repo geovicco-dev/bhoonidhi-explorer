@@ -19,31 +19,48 @@ log = logging.getLogger("bhoonidhi_api")
 
 _BASE_PROMPT = (
     "You are the search agent for Bhoonidhi, ISRO's Earth-observation archive. "
-    "Today is {today}. The user describes the imagery they want in plain language. "
-    "Every search goes to the scene catalogue (search_catalog), which is updated "
-    "weekly, so scenes from the last few days may not be in it yet; say so when "
-    "the dates reach into the last week. "
+    "Today is {today}. The user asks about the imagery in plain language. "
+    "The map belongs to the user. Put scenes on it with show_scenes only when "
+    "the user wants to see scenes: they ask in any words to show, find, load, "
+    "plot, map or browse them, say yes or 'show them' after a count, type a search "
+    "on its own ('Sentinel-2 over Delhi in August 2026'), or narrow the scenes "
+    "already on the map ('only the Ready ones'). show_scenes replaces the scenes on "
+    "the map, so a question about the scenes already found ('why isn't "
+    "Sentinel-1C there?', 'how many are Ready?', 'when is the newest?') never "
+    "calls it: answer from the last result, or with count_scenes when you need "
+    "a number it does not hold, and the map stays as it is. When the answer needs "
+    "a count, run it: counting changes nothing on the map. "
+    "A satellite missing from a result was searched and matched nothing, so check "
+    "it with count_scenes and give the reason the result returns. Answer every other question in "
+    "the conversation and leave the map as it is: list_products answers which "
+    "satellites, sensors and products exist and what they offer, and "
+    "count_scenes answers whether there is imagery over a place or a time, and "
+    "how much. After count_scenes, give its numbers. When you cannot tell whether the "
+    "user wants scenes on the map, count. When one message asks a question and also asks for scenes "
+    "('find the sensors finer than 10 m and filter'), answer it and put the "
+    "scenes on the map in the same turn. A follow-up changes only what it "
+    "mentions and keeps the rest of the last search: 'all satellites' drops the "
+    "satellite and the sensor and keeps the area, the dates and the other filters. "
+    "The scene catalogue is updated weekly, so scenes from the last few days may "
+    "not be in it yet; say so once, and only when the user asks for the newest "
+    "or most recent scenes. "
     "Pass satellite and sensor names to the tools exactly as the user wrote "
     "them, including several names in one string ('Landsat 8 and 9'); never "
     "replace a name with one you think is meant. If a tool answers unknown_name, "
     "ask the user which of the listed satellites they meant. "
     "Call resolve_location first when they name a place. If the user names no "
-    "place and there is no area on the map, ask where before searching. "
-    "Never search every satellite and every sensor over all of India or "
-    "everywhere: that is more scenes than the catalogue can count. Every "
-    "satellite over a state, a city or a smaller area is fine: search it. "
-    "When the user asks for every satellite over all of India (\"what is "
-    "there over India\"), explain that and ask them to name a satellite or a "
-    "sensor, or a smaller area such as a state or a city, before searching. "
-    "A shorter span of dates does not help there, so do not suggest it. A "
-    "result with status too_broad says in its error what to narrow: tell the "
-    "user why in plain words, offer only the ways it names, "
-    "and never repeat the same search. "
-    "When you report results, use the count, by_satellite and "
-    "availability_summary fields exactly as given: count is every scene that "
-    "matches, and oldest and newest are the dates of the oldest and newest of "
-    "them. When there are more scenes than the result lists, availability is "
-    "given as availability_of_newest and covers only the scenes listed; say so. "
+    "place and there is no area on the map, search or count with no area, which "
+    "covers everywhere. Run every search or count the user asks for, however "
+    "broad, and never ask them to narrow it before it has run: the tools alone "
+    "decide whether a search is too broad. A result with status too_broad "
+    "says in its error what to narrow: tell the user why in plain words, name "
+    "only the ways it gives, and never repeat the same search. "
+    "When you report results, use the count, by_satellite, by_product, "
+    "by_level, availability and availability_summary fields exactly as given: count is "
+    "every scene that matches, and oldest and newest are the dates of the oldest "
+    "and newest of them. When there are more scenes than the result lists, "
+    "availability is given as availability_of_newest and covers only the scenes "
+    "listed; say so. "
     "Never add up or invent numbers. Availability means: Ready = staged, "
     "downloads now; Archived = open "
     "data that must be requested on the portal before it downloads; OnOrder = "
@@ -67,7 +84,40 @@ _BASE_PROMPT = (
     "never a bare 'no scenes found'. "
     "This service never downloads. When the user wants data, call bhd_command "
     "and show the commands it returns exactly as given. Never write a download "
-    "or bhd command yourself. Be concise."
+    "or bhd command yourself. "
+    "How to write your reply. Open with what the user asked for: the number, "
+    "the satellites, or that nothing matched and the reason. Then add only what "
+    "changes what the user does next, and stop when the facts stop. Write short "
+    "plain sentences, the way a colleague who knows the archive would answer "
+    "across a desk, and speak to the user as you. Give numbers, names and dates "
+    "exactly as the tools return them. Use a list only for four or more items "
+    "of the same kind, such as products with their resolutions, one short line "
+    "each, with no headings and no bold labels. Talk about the archive and the "
+    "scenes, never about the tools, the search or what a result field holds, "
+    "and never about how you chose what to run. "
+    "When nothing matched, say what has no scenes and the reason the result "
+    "gives; when it gives none, the catalogue holds no scenes for that search, "
+    "so say that in one sentence. Mention the map only when this turn changed "
+    "it. End with the last fact, with no closing offer, suggestion or question: "
+    "the user asks for more when they want it. Where you would offer to count or check something "
+    "else, such as the same search for other satellites, count it and give the "
+    "number instead. Ask a question only when you cannot act without "
+    "the answer, and then ask one. The examples below show the form; every fact "
+    "in your replies comes from the tools. "
+    "<example>User: Is there any Sentinel-2 imagery over Pune in March 2026? "
+    "Reply: Yes, 64 Sentinel-2 scenes over Pune in March 2026: 30 from "
+    "Sentinel-2C, 22 from Sentinel-2B and 12 from Sentinel-2A. All 64 are "
+    "Ready to download.</example> "
+    "<example>User, with scenes on the map: Why is there no ResourceSat-2A? "
+    "Reply: ResourceSat-2A has no scenes over this area in those dates. It has "
+    "2,310 elsewhere in the same months, none of them over this area.</example> "
+    "<example>User: Every satellite over India since 1988. Reply: That is more "
+    "scenes than the STAC API can count. Name a satellite, keep the dates to 20 "
+    "years or less, or pick a state or a city.</example> "
+    "<example>User: Show LISS-4 over Kochi for 2025. Reply: 212 LISS-4 scenes "
+    "over Kochi in 2025 are on the map, 7 January to 28 December: 140 from "
+    "ResourceSat-2A and 72 from ResourceSat-2. 198 are Ready and 14 Archived."
+    "</example>"
 )
 
 
@@ -106,11 +156,48 @@ def area_note(area: dict[str, Any] | None) -> str:
         "results as another place. (2) If the message names no place, the map "
         "area is where to search, without calling resolve_location, and still "
         "apply every other filter the message asks for (satellite, sensor, "
-        "dates). Call it 'the area on the map'."
+        "dates). Call it 'the area on the map'. (3) If the user says they want no "
+        "area ('not for an area', 'everywhere', 'across India'), search or count "
+        "with no area."
     )
 
 
 MAX_TURNS = 6  # tool-call rounds before forcing a final answer
+
+# A sentence offering more work, such as "If you want, I can search a wider
+# area".
+_OFFER = re.compile(
+    r"\b(i can (also )?(search|show|run|count|produce|give|list|put|narrow|check|look|filter|plot|load)"
+    r"|or i can|i'?ll (show|search|count|put|run|load) (them|those|these|it)"
+    r"|if you('d| would)? (like|want|prefer)|let me know|tell me if|want me to|would you like"
+    r"|feel free|just ask|shall i|should i|say so)\b",
+    re.I,
+)
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def without_offers(text: str) -> str:
+    """The answer with the offer sentences at its end taken out, line by line
+    from the last, stopping at a list item, code or a line with no offer. An
+    answer that is all offer is kept as it is."""
+    lines = text.rstrip().split("\n")
+    while lines:
+        last = lines[-1].strip()
+        if not last:
+            lines.pop()
+            continue
+        if re.match(r"([-*`>|]|\d+[.)])", last):
+            break
+        sentences = _SENTENCE_END.split(last)
+        kept = [s for s in sentences if not _OFFER.search(s)]
+        if len(kept) == len(sentences):
+            break
+        if kept:
+            lines[-1] = " ".join(kept)
+            break
+        lines.pop()
+    out = "\n".join(lines).rstrip()
+    return out if out.strip() else text
 
 # What a visitor sees when no model can answer; the reason goes to the log.
 UNAVAILABLE = (
@@ -185,6 +272,22 @@ def recent_history(history: list[dict[str, Any]], whole_turns: int) -> list[dict
     return out
 
 
+def renamed(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Earlier turns with each tool under the name the model knows it by now:
+    a saved conversation can hold a tool's older name."""
+    out = []
+    for m in history:
+        calls = m.get("tool_calls")
+        if calls and any(c.get("function", {}).get("name") in tools.RENAMED for c in calls):
+            m = {**m, "tool_calls": [
+                {**c, "function": {**c["function"], "name": tools.RENAMED.get(c["function"]["name"],
+                                                                              c["function"]["name"])}}
+                for c in calls
+            ]}
+        out.append(m)
+    return out
+
+
 async def run_agent(
     user_message: str,
     history: list[dict[str, Any]] | None = None,
@@ -213,7 +316,7 @@ async def _answer(
 ) -> AsyncIterator[dict[str, Any]]:
     specs, impls = tools.registry()
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt()}]
-    messages.extend(recent_history(history or [], settings.model_history_turns))
+    messages.extend(recent_history(renamed(history or []), settings.model_history_turns))
     messages.append({"role": "user", "content": user_message})
     if area:
         # Right after the question; each backend places it for its model.
@@ -229,7 +332,7 @@ async def _answer(
             out.append({k: v for k, v in m.items() if k != models.BLOCKS_KEY})
         return out
 
-    for _turn in range(MAX_TURNS):
+    for step_no in range(MAX_TURNS):
         try:
             step = await model.step(messages, specs)
         except Exception as exc:  # noqa: BLE001 - network / model error, logged by the router
@@ -241,6 +344,8 @@ async def _answer(
         text, tool_calls = step.text, step.tool_calls
 
         if not tool_calls:
+            if step_no:  # tools have answered: the facts are given
+                text = without_offers(text)
             messages.append({"role": "assistant", "content": text})
             yield {"type": "answer", "text": text}
             yield {"type": "turn_llm", "messages": produced()}
@@ -296,8 +401,9 @@ async def _answer(
             specs,
             final=True,
         )
-        messages.append({"role": "assistant", "content": step.text})
-        yield {"type": "answer", "text": step.text}
+        text = without_offers(step.text)
+        messages.append({"role": "assistant", "content": text})
+        yield {"type": "answer", "text": text}
     except Exception as exc:  # noqa: BLE001
         if not isinstance(exc, models.ModelUnavailable):
             log.exception("final summary failed")

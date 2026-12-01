@@ -1,6 +1,7 @@
 import { create } from "zustand"
 import {
   api,
+  SHOW_TOOLS,
   streamChat,
   type Conversation,
   type ConversationState,
@@ -107,6 +108,9 @@ type ChatState = {
   // Run a query from the form and save it as a turn; fromTurn replaces that
   // turn and everything after it. False when it did not run.
   runQuery: (query: Query, fromTurn: number | null) => Promise<boolean>
+  // The Show on map button under a count: the same search, now for the map,
+  // run without the model and saved as a turn. False when it did not run.
+  showCounted: (args: Record<string, unknown>) => Promise<boolean>
   // Edit turn N's prompt, or retry it as is: drops turn N and later, reruns.
   rerun: (turn: number, text: string) => Promise<void>
   stop: () => void
@@ -240,13 +244,13 @@ function replay(turns: StoredTurn[]): {
       timeline = applyEvent(timeline, t.idx, e)
       if (e.type === "query") query = e.query as unknown as Record<string, unknown>
       if (e.type === "tool_call") call = e.arguments
-      if (e.type === "tool_result" && isSearchResult(e.result)) {
+      if (e.type === "tool_result" && isSearchResult(e.result) && scenesOf(e.result).length) {
         found = e.result
         foundBy =
           e.name === "query_catalog" && query
             ? { tool: "query_catalog", arguments: query }
-            : e.name === "search_catalog" && call
-              ? { tool: "search_catalog", arguments: call }
+            : SHOW_TOOLS.has(e.name) && call
+              ? { tool: e.name as SavedSearch["tool"], arguments: call }
               : null
       }
     }
@@ -254,12 +258,13 @@ function replay(turns: StoredTurn[]): {
     timeline = timeline.map((i) =>
       i.kind === "tool" && i.turn === t.idx && i.status === "running" ? { ...i, status: "failed" } : i,
     )
-    if (found) {
+    // A search that found nothing leaves the map with the scenes before it.
+    if (found && scenesOf(found).length) {
       scenes = scenesOf(found)
       moreScenes = !!found.more_available
       result = found
       saved = foundBy
-      if (scenes.length) timeline.push(plotCard(t.idx, scenes.length, "succeeded"))
+      timeline.push(plotCard(t.idx, scenes.length, "succeeded"))
     }
   }
   return { timeline, scenes, moreScenes, result, saved }
@@ -326,6 +331,43 @@ function restoreArea(area: Aoi | null) {
 }
 
 export const useChatStore = create<ChatState>((set, get) => {
+  // A turn the server ran without the model (a query from the form, or Show
+  // on map), into the timeline and onto the map. fromTurn=null appends; a
+  // number replaces that turn and everything after it.
+  const addTurn = (turn: { idx: number; prompt: string; events: AgentEvent[] }, fromTurn: number | null) => {
+    let timeline: TimelineItem[] = [
+      ...(fromTurn === null ? get().timeline : get().timeline.filter((i) => i.turn < fromTurn)),
+      { kind: "message", id: nextId(), turn: turn.idx, role: "user", text: turn.prompt },
+    ]
+    let found: SearchResult | null = null
+    for (const e of turn.events) {
+      timeline = applyEvent(timeline, turn.idx, e)
+      if (e.type === "tool_result" && isSearchResult(e.result)) found = e.result
+    }
+    const scenes = scenesOf(found)
+    if (!scenes.length) {
+      // Nothing found: the map keeps the scenes it had.
+      set({ error: null, timeline })
+      void get().refreshList()
+      return
+    }
+    const card = plotCard(turn.idx, scenes.length, "running")
+    set({
+      error: null,
+      timeline: [...timeline, card],
+      scenes,
+      moreScenes: !!found?.more_available,
+      result: found,
+      timeRange: null,
+      satelliteFilter: ALL_SATELLITES,
+      selectedSceneId: null,
+      chosenIds: NONE_CHOSEN,
+      pendingPlotId: card.id,
+    })
+    setTimeout(() => get().finishPlot(), 4000)
+    void get().refreshList()
+  }
+
   // Runs one turn against the open conversation. fromTurn=null appends;
   // a number replaces that turn and everything after it. `area` is the area of
   // interest sent with the prompt.
@@ -397,8 +439,9 @@ export const useChatStore = create<ChatState>((set, get) => {
             set({ waiting: null })
             return
           }
-          if (event.type === "tool_result" && isSearchResult(event.result)) {
-            // Scene results are buffered and plotted after the reply.
+          if (event.type === "tool_result" && isSearchResult(event.result) && scenesOf(event.result).length) {
+            // Scene results are buffered and plotted after the reply; one
+            // that found nothing leaves the map as it is.
             pending = event.result
           }
           if (event.type === "error") {
@@ -435,9 +478,8 @@ export const useChatStore = create<ChatState>((set, get) => {
       controller = null
       // Plot as a final step: add a running plot_scenes card, publish scenes,
       // reset filters. The map layer resolves the card via finishPlot(). A
-      // search that found nothing still clears the map, but gets no card:
-      // there is nothing to plot.
-      if (pending) {
+      // search that found nothing leaves the map as it was.
+      if (pending && scenesOf(pending).length) {
         const found: SearchResult = pending
         const scenes = scenesOf(found)
         const card = scenes.length ? plotCard(turn, scenes.length, "running") : null
@@ -519,33 +561,8 @@ export const useChatStore = create<ChatState>((set, get) => {
           cid = (await api.create()).id
           set({ conversationId: cid, title: "" })
         }
-        const turn = await api.query(cid, query, fromTurn)
-        let timeline: TimelineItem[] = [
-          ...(fromTurn === null ? get().timeline : get().timeline.filter((i) => i.turn < fromTurn)),
-          { kind: "message", id: nextId(), turn: turn.idx, role: "user", text: turn.prompt },
-        ]
-        let found: SearchResult | null = null
-        for (const e of turn.events) {
-          timeline = applyEvent(timeline, turn.idx, e)
-          if (e.type === "tool_result" && isSearchResult(e.result)) found = e.result
-        }
-        const scenes = scenesOf(found)
-        const card = scenes.length ? plotCard(turn.idx, scenes.length, "running") : null
-        set({
-          error: null,
-          timeline: card ? [...timeline, card] : timeline,
-          scenes,
-          moreScenes: !!found?.more_available,
-          result: found,
-          timeRange: null,
-          satelliteFilter: ALL_SATELLITES,
-          selectedSceneId: null,
-          chosenIds: NONE_CHOSEN,
-          pendingPlotId: card?.id ?? null,
-        })
-        if (card) setTimeout(() => get().finishPlot(), 4000)
+        addTurn(await api.query(cid, query, fromTurn), fromTurn)
         if (query.area) followAgentArea({ type: "area", area: query.area })
-        void get().refreshList()
         return true
       } catch (err) {
         // Deleted after days without use: run the query in a new conversation.
@@ -553,6 +570,18 @@ export const useChatStore = create<ChatState>((set, get) => {
           startOver()
           return get().runQuery(query, null)
         }
+        set({ error: (err as Error).message })
+        return false
+      }
+    },
+
+    showCounted: async (args) => {
+      const cid = get().conversationId
+      if (get().streaming || !cid) return false
+      try {
+        addTurn(await api.show(cid, args), null)
+        return true
+      } catch (err) {
         set({ error: (err as Error).message })
         return false
       }

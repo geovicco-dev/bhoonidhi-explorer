@@ -55,7 +55,16 @@ export type Conversation = Omit<ConversationSummary, "turns"> & {
 
 // A saved turn's search: the tool it ran and what it was given (the agent's
 // arguments, or the query form's whole query).
-export type SavedSearch = { tool: "search_catalog" | "query_catalog"; arguments: Record<string, unknown> }
+export type SavedSearch = {
+  tool: "show_scenes" | "search_catalog" | "query_catalog"
+  arguments: Record<string, unknown>
+}
+
+// The agent's tools that put scenes on the map, under every name they have
+// had (search_catalog in older conversations), and every tool that searches
+// the STAC API, with count_scenes, which counts and leaves the map alone.
+export const SHOW_TOOLS: ReadonlySet<string> = new Set(["show_scenes", "search_catalog"])
+export const SEARCH_TOOLS: ReadonlySet<string> = new Set([...SHOW_TOOLS, "count_scenes"])
 
 export type Place = {
   name: string
@@ -99,6 +108,13 @@ export const api = {
     if (!res.ok) throw await failure(res, "query")
     return (await res.json()) as { idx: number; prompt: string; events: AgentEvent[] }
   },
+  // Put a count's scenes on the map without the model, saved as a turn.
+  show: (id: string, args: Record<string, unknown>) =>
+    call<{ idx: number; prompt: string; events: AgentEvent[] }>(`/conversations/${id}/show`, {
+      method: "POST",
+      headers: headers(true),
+      body: JSON.stringify({ arguments: args }),
+    }),
 }
 
 // /chat is a POST returning an SSE body; EventSource is GET-only, so the

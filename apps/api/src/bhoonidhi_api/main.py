@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import geocode, limits, model_queue, models, query, sessions, tools, whole
+from . import geocode, inventory, limits, model_queue, models, query, sessions, tools, whole
 from .agent import run_agent
 from .config import settings
 
@@ -45,6 +45,8 @@ async def _warm() -> None:
     # A failed warm-up only means a slower first open of the form.
     with contextlib.suppress(Exception):
         await query.archive_list(await tools.catalogue())
+    # Then the scenes per product for the agent's product list, once a day.
+    await inventory.keep_counted()
 
 
 def _app_log() -> None:
@@ -400,6 +402,45 @@ async def query_bhd(body: BhdBody) -> dict:
     return query.bhd_steps(body.query, body.scene_ids, await tools.catalogue(), body.total)
 
 
+class ShowTurn(BaseModel):
+    # A count_scenes call's arguments: the same search, now for the map.
+    arguments: dict[str, Any]
+
+
+# The prompt a Show on map turn is saved under, as if the user had typed it.
+SHOW_PROMPT = "Show these scenes on the map"
+
+
+@app.post("/conversations/{cid}/show", dependencies=[Depends(limits.SEARCHES)])
+async def show_turn(cid: str, body: ShowTurn, x_client_id: str | None = Header(None)) -> dict:
+    """The Show on map button under a count: run the counted search for the
+    map without the model, and save it as a turn so the conversation and the
+    agent see it."""
+    client_id = _client_id(x_client_id)
+    if not sessions.exists(cid, client_id):
+        raise HTTPException(status_code=404, detail="conversation not found")
+    try:
+        result = await tools.search_catalog(**body.arguments)
+    except TypeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    begun = sessions.begin_turn(cid, client_id, None)
+    if begun is None:
+        raise HTTPException(status_code=404, detail="conversation not found")
+    idx, _ = begun
+    said = query.answer(result)
+    events: list[dict[str, Any]] = [
+        {"type": "tool_call", "name": "show_scenes", "arguments": body.arguments},
+        {"type": "tool_result", "name": "show_scenes", "result": result},
+        {"type": "answer", "text": said},
+    ]
+    memory = [{"role": "assistant", "content": (
+        "The user pressed Show on map, so I put the counted scenes on the map with show_scenes "
+        f"{json.dumps(body.arguments, default=str)}. Result: {said}"
+    )}]
+    await asyncio.to_thread(sessions.save_turn, cid, client_id, idx, SHOW_PROMPT, events, memory)
+    return {"idx": idx, "prompt": SHOW_PROMPT, "events": events}
+
+
 # --- a result's counts and pages, for the Scenes tab -------------------------
 
 
@@ -454,8 +495,9 @@ async def scenes_page(body: PageBody) -> dict:
 
 class RerunBody(BaseModel):
     # The tool a saved turn searched with, and what it was given: the agent's
-    # arguments to search_catalog, or the query form's query.
-    tool: Literal["search_catalog", "query_catalog"]
+    # arguments to show_scenes (search_catalog in older turns), or the query
+    # form's query.
+    tool: Literal["show_scenes", "search_catalog", "query_catalog"]
     arguments: dict[str, Any]
 
 

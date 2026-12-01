@@ -206,10 +206,7 @@ def check(query: dict[str, Any], cat: list[names.Collection]) -> Checked:
     if problem:
         out.problems.append(problem)
     out.area = area
-    if not items and not problem and tools.too_wide(area):
-        out.problems.append(_problem(
-            "items", "Every satellite over all of India or everywhere is more scenes than the STAC API can count. "
-            "Choose a satellite, or draw or pick a smaller area such as a state or a city."))
+    area_ok = problem is None
     if not query.get("area"):
         out.notes.append("No area, so this searches everywhere.")
         if query.get("covers_area"):
@@ -233,6 +230,13 @@ def check(query: dict[str, Any], cat: list[names.Collection]) -> Checked:
             out.problems.append(_problem("resolution", "Give the resolution limit in metres, above 0.",
                                          {"label": "No limit", "set": {"max_resolution_m": None}}))
             limit = None
+
+    if not items and area_ok and tools.too_broad(cat, None, limit, area, windows):
+        out.problems.append(_problem(
+            "items", "Every satellite over all of India or everywhere, across more than "
+            f"{tools.WHOLE_COUNTRY_MAX_YEARS} years, is more scenes than the STAC API can count. "
+            f"Choose a satellite, dates that span {tools.WHOLE_COUNTRY_MAX_YEARS} years or less, "
+            "or draw or pick a smaller area such as a state or a city."))
 
     # A satellite or product the dates or the resolution limit leave empty is
     # refused by name: the user chose it, so an empty result would mislead.
@@ -345,7 +349,7 @@ def memory(query: dict[str, Any], result: dict[str, Any]) -> list[dict[str, Any]
 
 
 def from_search(args: dict[str, Any], cat: list[names.Collection]) -> dict[str, Any]:
-    """An agent's search_catalog call as a query, for "Edit query" on its turn."""
+    """An agent's show_scenes or count_scenes call as a query, for "Edit query" on its turn."""
     items: list[dict[str, Any]] = []
     if args.get("satellite") or args.get("sensor"):
         resolved = names.resolve(args.get("satellite"), args.get("sensor"), cat, args.get("product_level"))

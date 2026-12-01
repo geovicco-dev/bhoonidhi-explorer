@@ -149,12 +149,13 @@ def test_strict_tools_stay_within_anthropics_limits_on_the_real_tool_specs(monke
     monkeypatch.setattr(settings, "stac_api_url", "http://stac.test")
     monkeypatch.setattr(settings, "anthropic_strict_tools", True)
     specs, _ = tools.registry()
-    # Anthropic's own 400 counted 25 optional parameters across these tools.
-    assert sum(models.optional_count(s["function"]["parameters"]) for s in specs) == 25
+    # More optional parameters across these tools than Anthropic allows in
+    # strict tools (24), so only some of them can be strict.
+    assert sum(models.optional_count(s["function"]["parameters"]) for s in specs) == 44
     converted = models.anthropic_tools(specs)
     assert [t["name"] for t in converted] == [s["function"]["name"] for s in specs]
     strict = [t for t in converted if t.get("strict")]
-    assert [t["name"] for t in strict] == ["resolve_location", "search_catalog", "list_collections"]
+    assert [t["name"] for t in strict] == ["resolve_location", "show_scenes", "list_products"]
     assert sum(models.optional_count(t["input_schema"]) for t in strict) <= models.STRICT_OPTIONAL_MAX
 
     def objects(schema):
@@ -170,10 +171,10 @@ def test_strict_tools_stay_within_anthropics_limits_on_the_real_tool_specs(monke
     found = [o for t in strict for o in objects(t["input_schema"])]
     assert len(found) == len(strict) + 1  # one per tool, plus date_windows' items
     assert all(o["additionalProperties"] is False for o in found)
-    # A tool sent as an ordinary one keeps its schema as it was.
+    # Tools sent as ordinary ones keep their schemas as they were.
     plain = [t for t in converted if not t.get("strict")]
     assert [t["input_schema"] for t in plain] == [s["function"]["parameters"] for s in specs
-                                                  if s["function"]["name"] == "bhd_command"]
+                                                  if s["function"]["name"] in ("count_scenes", "bhd_command")]
     # The local model's specs are left as they were.
     assert all("additionalProperties" not in s["function"]["parameters"] for s in specs)
 
