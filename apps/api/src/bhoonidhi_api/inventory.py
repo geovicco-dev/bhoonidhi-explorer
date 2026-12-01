@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx
 
-from . import names, query, tools
+from . import library, names, query, tools
 
 log = logging.getLogger("bhoonidhi_api")
 
@@ -34,6 +34,15 @@ RECOUNT_EVERY_S = 24 * 3600
 # More products than this, with nothing named to narrow them, are listed by
 # satellite instead.
 _LIST_UP_TO = 40
+# A listing that names at most this many sensor fact sheets carries their
+# one-sentence summaries.
+_SUMMARIES_UP_TO = 6
+_SOURCES_NOTE = (
+    "The rows are the archive's own listing. A sensor's bands, resolutions and products, with the "
+    "sources that publish them, come from read_library with the row's read_library id: read it before "
+    "answering a question about any of these, and where its values differ from the listing, give both, "
+    "each with where it comes from."
+)
 
 ACCESS = {
     "DirectDownload": "free, downloads with a Bhoonidhi login",
@@ -120,6 +129,24 @@ def _dates(p: dict[str, Any]) -> str:
     return f"{first} to {last}" if first else ""
 
 
+def _kind(c: names.Collection | None) -> str | None:
+    """What a collection's sensor senses, from its STAC API record: "optical:
+    visible, near infrared, multispectral" or "radar: SAR, microwave, C-band"."""
+    if c is None or not c.sensing:
+        return None
+    own = {w.lower() for w in c.sensing.split(" and ")}
+    rest = [k for k in c.keywords if k.lower() not in own]
+    return f"{c.sensing}: {', '.join(rest)}" if rest else c.sensing
+
+
+def _meaning(c: names.Collection | None, product: str | None) -> str | None:
+    """What a product is, from the collection record's bhoonidhi:product_levels."""
+    if c is None:
+        return None
+    levels = c.facts.get("bhoonidhi:product_levels") or []
+    return next((lv.get("meaning") for lv in levels if (lv.get("product") or None) == (product or None)), None)
+
+
 async def list_products(
     satellite: str | None = None,
     sensor: str | None = None,
@@ -129,6 +156,7 @@ async def list_products(
 ) -> dict[str, Any]:
     """The products the archive offers, narrowed by any of the arguments."""
     cat = await tools.catalogue()
+    by_id = {c.id: c for c in cat}
     listed = await query.archive_list(cat)
     pairs: set[tuple[str, str]] | None = None
     sats: set[str] | None = None
@@ -161,7 +189,8 @@ async def list_products(
             if wanted_access and sat.get("access") != wanted_access:
                 continue
             scenes = _counts.get((p["collection"], p["selection"])) if p.get("collection") else None
-            rows.append({
+            c = by_id.get(p.get("collection") or "")
+            row = {
                 "satellite": sat["satellite"],
                 "sensor": p["sensor"],
                 "product": p.get("product") or p.get("description") or None,
@@ -172,7 +201,16 @@ async def list_products(
                 # In the explorer: its scenes can be counted and shown on the map.
                 "in_explorer": bool(p.get("collection") and p.get("has_scenes")),
                 "scenes": scenes,
-            })
+            }
+            kind = _kind(c)
+            if kind:
+                row["kind"] = kind
+            meaning = _meaning(c, p.get("product"))
+            if meaning:
+                row["what_it_is"] = meaning
+            if c is not None and c.facts.get("library"):
+                row["read_library"] = c.facts["library"]
+            rows.append(row)
     rows.sort(key=lambda r: (r["resolution_m"] if r["resolution_m"] is not None else 1e9, r["satellite"], r["sensor"]))
 
     out: dict[str, Any] = {
@@ -192,6 +230,8 @@ async def list_products(
                                                    "products": 0, "scenes": 0, "access": r["access"]})
             if r["sensor"] not in s["sensors"]:
                 s["sensors"].append(r["sensor"])
+            if r.get("kind") and r["kind"] not in s.setdefault("kinds", []):
+                s["kinds"].append(r["kind"])
             if r["resolution_m"] is not None and (s["finest_m"] is None or r["resolution_m"] < s["finest_m"]):
                 s["finest_m"] = r["resolution_m"]
             s["products"] += 1
@@ -201,6 +241,11 @@ async def list_products(
                        "their products.")
     else:
         out["rows"] = rows
+        sheets = list(dict.fromkeys(r["read_library"] for r in rows if r.get("read_library")))
+        about = {s: text for s in sheets if (text := library.sheet_summary(s))}
+        if about and len(about) <= _SUMMARIES_UP_TO:
+            out["sensors"] = about
+            out["sources"] = _SOURCES_NOTE
     same = [f"satellite {satellite!r}" if satellite else "no satellite",
             f"sensor {sensor!r}" if sensor else "no sensor"]
     if max_resolution_m is not None:
@@ -208,6 +253,8 @@ async def list_products(
     out["next"] = (
         "If the user's message also asks to filter, show or find scenes, call "
         f"show_scenes now, in this turn, with {', '.join(same)}, and the area and dates of the last search. "
-        "Otherwise just answer."
+        + ("If it asks about a sensor's bands, resolution or products, call read_library with the row's "
+           "read_library id first. " if "sensors" in out else "")
+        + "Otherwise just answer."
     )
     return out

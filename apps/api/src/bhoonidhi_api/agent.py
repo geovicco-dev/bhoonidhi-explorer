@@ -12,7 +12,7 @@ import re
 from collections.abc import AsyncIterator
 from typing import Any
 
-from . import models, tools
+from . import library, models, tools
 from .config import settings
 
 log = logging.getLogger("bhoonidhi_api")
@@ -85,15 +85,38 @@ _BASE_PROMPT = (
     "This service never downloads. When the user wants data, call bhd_command "
     "and show the commands it returns exactly as given. Never write a download "
     "or bhd command yourself. "
+    "Questions about how remote sensing works or what something means (what radar "
+    "or thermal imagery is, what a band, a resolution or a product level such as L2A "
+    "or GRD is, which kind of data suits floods or crops, data the archive does not "
+    "hold) are answered from read_library, never from memory. The user never sees "
+    "these pages: state what they say as plain facts, each backed by its source "
+    "('Sentinel-1 carries a C-band radar', with the source listed at the end). When you "
+    "say where a fact comes from, name its publisher (ESA, NASA, NRSC, KARI) or say "
+    "'the published sources', never the pages themselves under any name. Read the page, then "
+    "explain it in a few plain sentences, each technical term explained the first "
+    "time you use it, and say which of this archive's satellites it applies to. For a "
+    "use such as flood or crop mapping, give a short overview and point to where to "
+    "read more, and never give advice of your own on how to do the work. Back every "
+    "fact about a sensor, a method or a use with the source it comes from: end with "
+    "the sources you relied on, as markdown links copied from the page. When two "
+    "sources disagree, or the archive lists a different value from a source (a "
+    "resolution, a start date), give each value with where it comes from: the archive "
+    "for its own listing, the publisher's name for a source, and suggest checking "
+    "the source. When the pages do not answer the question, say plainly that you "
+    "do not know ('I don't have a figure for that') and point to the sources where "
+    "the user can check; never fill the gap from memory. When the question also asks what the "
+    "archive holds, answer that part from list_products or count_scenes in the same "
+    "turn: the archive's own data comes first. "
     "How to write your reply. Open with what the user asked for: the number, "
     "the satellites, or that nothing matched and the reason. Then add only what "
     "changes what the user does next, and stop when the facts stop. Write short "
-    "plain sentences, the way a colleague who knows the archive would answer "
-    "across a desk, and speak to the user as you. Give numbers, names and dates "
+    "plain sentences, the way a patient teacher who knows the archive would answer, "
+    "and speak to the user as you. When you use a term a newcomer may not know (a "
+    "product level, a radar band), add a few words on what it is. Give numbers, names and dates "
     "exactly as the tools return them. Use a list only for four or more items "
     "of the same kind, such as products with their resolutions, one short line "
     "each, with no headings and no bold labels. Talk about the archive and the "
-    "scenes, never about the tools, the search or what a result field holds, "
+    "scenes, never about the tools, your notes, the search or what a result field holds, "
     "and never about how you chose what to run. "
     "When nothing matched, say what has no scenes and the reason the result "
     "gives; when it gives none, the catalogue holds no scenes for that search, "
@@ -174,19 +197,29 @@ _OFFER = re.compile(
     re.I,
 )
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+# A sentence that only says the map was left alone, such as "Nothing was put
+# on the map."
+_MAP_REMARK = re.compile(
+    r"^(so )?nothing (was|has been|went|is|got) (put |added |shown |placed )?on(to)? the map[.!]?$", re.I)
+# A line that is a list item, code, a quote or a table row.
+_BLOCK_LINE = re.compile(r"\s*([-*`>|]|\d+[.)])")
 
 
 def without_offers(text: str) -> str:
     """The answer with the offer sentences at its end taken out, line by line
-    from the last, stopping at a list item, code or a line with no offer. An
+    from the last, stopping at a list item, code or a line with no offer, and
+    with every sentence that only says the map was left alone taken out. An
     answer that is all offer is kept as it is."""
+    text = "\n".join(" ".join(s for s in _SENTENCE_END.split(line) if not _MAP_REMARK.match(s.strip()))
+                     if not _BLOCK_LINE.match(line) else line
+                     for line in text.split("\n"))
     lines = text.rstrip().split("\n")
     while lines:
         last = lines[-1].strip()
         if not last:
             lines.pop()
             continue
-        if re.match(r"([-*`>|]|\d+[.)])", last):
+        if _BLOCK_LINE.match(last):
             break
         sentences = _SENTENCE_END.split(last)
         kept = [s for s in sentences if not _OFFER.search(s)]
@@ -198,6 +231,146 @@ def without_offers(text: str) -> str:
         lines.pop()
     out = "\n".join(lines).rstrip()
     return out if out.strip() else text
+
+
+# The heading of the sources an answer ends with: "Sources:", "**Sources:**".
+_SOURCES_HEAD = re.compile(r"(?im)^[ \t]*\**sources?\**[ \t]*:")
+_BOLD = re.compile(r"\*\*([^*\n]+)\*\*")
+_NOT_WEB_LINK = re.compile(r"\[([^\]]+)\]\((?!https?://)[^)]*\)")
+# A markdown link to a web page: its words, then its address.
+_LINK_TEXT, _LINK_URL = r"[^\]]+", r"https?://[^)\s]+"
+_WEB_LINK = re.compile(rf"\[({_LINK_TEXT})\]\(({_LINK_URL})\)")
+_URL = re.compile(r"https?://[^\s\"'<>()\[\]]+")
+
+
+def given_urls(messages: list[dict[str, Any]]) -> set[str]:
+    """Every web address the conversation's prompts and tool results hold: the
+    addresses an answer may link."""
+    out: set[str] = set()
+    for m in messages:
+        if m.get("role") == "assistant":
+            continue
+        content = m.get("content")
+        text = content if isinstance(content, str) else json.dumps(content)
+        out.update(u.rstrip(".,;:") for u in _URL.findall(text))
+    return out
+
+
+def _without_bold(text: str) -> str:
+    """The text with bold markup taken off, outside code blocks."""
+    out, in_code = [], False
+    for line in text.split("\n"):
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+        out.append(line if in_code else _BOLD.sub(r"\1", line))
+    return "\n".join(out)
+
+
+def _only_given_links(text: str, given: set[str] | None) -> str:
+    """The text with every link that is not a web address, or (with given)
+    not one of the given addresses, turned back into its plain words."""
+    text = _NOT_WEB_LINK.sub(r"\1", text)
+    if given is None:
+        return text
+    return _WEB_LINK.sub(lambda m: m.group(0) if m.group(2) in given else m.group(1), text)
+
+
+def _web_sources(block: str) -> str:
+    """A sources block with only its lines that link a web page; empty when
+    none does."""
+    head, *rest = block.rstrip().split("\n")
+    kept = [line for line in rest if _WEB_LINK.search(line)]
+    if not _WEB_LINK.search(head) and not kept:
+        return ""
+    return "\n".join([head, *kept])
+
+
+_ONE_LINK = rf"\[{_LINK_TEXT}\]\({_LINK_URL}\)"
+# A citation in the body: links in brackets after a fact, "([NASA](https://..);
+# [ESA](https://..))"; the model's own numbers, "[1]" or "[1, 2]"; or a link.
+_CITATION = re.compile(
+    rf"(?P<run>[ \t]*\(\s*{_ONE_LINK}(?:\s*[;,]\s*{_ONE_LINK})*\s*\))"
+    r"|(?P<own>[ \t]*\[\d+(?:\s*,\s*\d+)*\](?!\())"
+    rf"|\[(?P<text>{_LINK_TEXT})\]\((?P<url>{_LINK_URL})\)"
+)
+_LIST_MARK = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+")
+
+
+def _source_entries(block: str) -> list[str]:
+    """A sources block's entries without their list marks: one per line that
+    links a web page, and one per link on the heading's own line."""
+    head, *rest = block.split("\n")
+    entries = [m.group(0) for m in _WEB_LINK.finditer(_SOURCES_HEAD.sub("", head, count=1))]
+    return entries + [_LIST_MARK.sub("", line).strip() for line in rest if _WEB_LINK.search(line)]
+
+
+def _cited(body: str, block: str, known: dict[str, str] | None = None) -> str:
+    """The answer with numbered citations: each source the body links becomes
+    its number linking the source, "[2](https://..)", which the chat shows as
+    a superscript, and the sources list is numbered to match. A source cited
+    in the body but missing from the list, or listed as a bare link, takes its
+    line from known (library.sources). Links to a page the list does not hold
+    stay as they are."""
+    known = known or {}
+    entries: list[str] = []
+    entry_of: dict[str, int] = {}
+    for entry in _source_entries(block) if block else []:
+        links = _WEB_LINK.findall(entry)
+        if links[0][1] in entry_of:
+            continue
+        if _WEB_LINK.fullmatch(entry) and links[0][1] in known:
+            entry = known[links[0][1]]
+        entries.append(entry)
+        for _, u in links:
+            entry_of.setdefault(u, len(entries) - 1)
+    firsts = [_WEB_LINK.findall(e)[0] for e in entries]
+    numbers: dict[int, int] = {}
+
+    def mark(text: str, url: str) -> str:
+        if url not in entry_of:
+            entries.append(known.get(url) or f"[{url if text.strip().isdigit() else text}]({url})")
+            entry_of[url] = len(entries) - 1
+        return f"[{numbers.setdefault(entry_of[url], len(numbers) + 1)}]({url})"
+
+    def cite(m: re.Match[str]) -> str:
+        # A mark right after "!" would read as an image.
+        gap = " " if m.start() and m.string[m.start() - 1] == "!" else ""
+        if m.group("run"):
+            return gap + "".join(mark(t, u) for t, u in _WEB_LINK.findall(m.group("run")))
+        if m.group("own"):
+            picks = [int(n) for n in re.findall(r"\d+", m.group("own"))]
+            if not all(1 <= n <= len(firsts) for n in picks):
+                return m.group(0)
+            return gap + "".join(mark(*firsts[n - 1]) for n in picks)
+        text, url = m.group("text"), m.group("url")
+        if text.strip().isdigit():
+            return mark(text, url)
+        if url not in entry_of:
+            return m.group(0)
+        return f"{text}{' ' if text.endswith('!') else ''}{mark(text, url)}"
+
+    body = _CITATION.sub(cite, body).rstrip()
+    if not entries:
+        return body
+    for i in range(len(entries)):
+        numbers.setdefault(i, len(numbers) + 1)
+    lines = [f"{n}. {entries[i]}" for i, n in sorted(numbers.items(), key=lambda kv: kv[1])]
+    return f"{body}\n\nSources:\n" + "\n".join(lines)
+
+
+def tidy_answer(text: str, given: set[str] | None = None, known: dict[str, str] | None = None) -> str:
+    """The answer as the user sees it: no bold, links only to the addresses
+    the conversation was given (given_urls), no offer at the end of its body
+    (without_offers), a sources block only when it still links a web page,
+    keeping just the lines that do, and numbered citations (_cited)."""
+    text = _only_given_links(_without_bold(text), given)
+    heads = list(_SOURCES_HEAD.finditer(text))
+    if not heads:
+        return _cited(without_offers(text), "", known)
+    body, sources = text[:heads[-1].start()], _web_sources(text[heads[-1].start():])
+    body = without_offers(body) if body.strip() else body
+    return _cited(body.rstrip(), sources, known)
+
 
 # What a visitor sees when no model can answer; the reason goes to the log.
 UNAVAILABLE = (
@@ -345,7 +518,7 @@ async def _answer(
 
         if not tool_calls:
             if step_no:  # tools have answered: the facts are given
-                text = without_offers(text)
+                text = tidy_answer(text, given_urls(messages), library.sources())
             messages.append({"role": "assistant", "content": text})
             yield {"type": "answer", "text": text}
             yield {"type": "turn_llm", "messages": produced()}
@@ -401,7 +574,7 @@ async def _answer(
             specs,
             final=True,
         )
-        text = without_offers(step.text)
+        text = tidy_answer(step.text, given_urls(messages), library.sources())
         messages.append({"role": "assistant", "content": text})
         yield {"type": "answer", "text": text}
     except Exception as exc:  # noqa: BLE001

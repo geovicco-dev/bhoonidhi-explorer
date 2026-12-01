@@ -1,9 +1,6 @@
 # Bhoonidhi Explorer
 
-Find satellite scenes in ISRO's Bhoonidhi archive by asking in plain words or
-by filling in a query, see them on a map, browse every scene of a large result
-by satellite, then by sensor and product, open a scene by clicking its
-footprint, and leave with the `bhd` commands that download them.
+Find satellite scenes in ISRO's Bhoonidhi archive by asking in plain words or by filling in a query, see them on a map, browse every scene of a large result by satellite, then by sensor and product, open a scene by clicking its footprint, and leave with the `bhd` commands that download them. Ask what a sensor measures or what a product level means, and the answer links the published sources it comes from.
 
 > **Unofficial and metadata-only.** Bhoonidhi Explorer is not
 > affiliated with or endorsed by ISRO or NRSC. It stores scene footprints and

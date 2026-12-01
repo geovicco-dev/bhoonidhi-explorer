@@ -123,7 +123,8 @@ By default the explorer reads the public Bhoonidhi STAC API,
 https://bhoonidhi-stac.ecotrakr.in, which is read-only and needs no key. To
 run your own, see [`bhoonidhi-stac`](https://github.com/geovicco-dev/bhoonidhi-stac)
 and set `STAC_API_URL` to its STAC API. The explorer reads the collection
-list once at start, so restart it after the STAC API gains a collection.
+list and the reference pages (`/library`) once at start, so restart it after
+the STAC API gains a collection or a page.
 
 Each scene card links to the scene's STAC item, which the visitor's browser
 opens directly from the STAC API. When the explorer reaches the STAC API on

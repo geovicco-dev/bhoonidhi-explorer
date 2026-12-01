@@ -25,7 +25,7 @@ from . import checks as c
 # had drawn over Mathura.
 DELHI = {"kind": "bbox", "west": 76.8388351, "south": 28.4046285, "east": 77.3453379, "north": 28.8834464}
 MATHURA_CIRCLE = {"kind": "circle", "lon": 77.68075958531261, "lat": 27.49906609662736, "radius_km": 5.758110774158877}
-# The circle a live conversation searched on 28 Nov 2026 (Indai Post, Vijayawada).
+# A 10 km circle around Indai Post, Vijayawada.
 INDAI_CIRCLE = {"kind": "circle", "lon": 80.666198, "lat": 16.5201806, "radius_km": 10.0, "name": "Indai Post"}
 DELHI_RING = [[76.9, 28.5], [77.3, 28.5], [77.3, 28.8], [76.9, 28.8]]
 
@@ -457,6 +457,82 @@ SCENARIOS: list[Scenario] = [
         ["Sentinel-2 over Delhi in August 2026"],
         [c.put_on_map(), c.searched("Sentinel-2A", "Sentinel-2B", "Sentinel-2C"), c.place_searched("Delhi", *IN_DELHI)],
         about="a search typed on its own puts scenes on the map, the way a search box works (his choice, 29 Nov)",
+    ),
+
+    # --- 10. the library: what remote sensing terms and data kinds mean -------
+    # Answered from the remote sensing library the STAC API serves, with its
+    # sources linked; the archive's own data first when the question asks.
+    Scenario(
+        "library-optical-and-radar", "library",
+        ["Which optical and radar missions are in the archive?"],
+        [c.sources_only_from_the_library(), c.no_bold(), c.used_tool("list_products"), c.kept_off_map(),
+         c.names_some(4, "Sentinel-1", "EOS-04", "NISAR", "NovaSAR", "RISAT-1"),
+         c.names_some(4, "Sentinel-2", "Landsat", "ResourceSat", "CartoSat", "KompSat", "MODIS")],
+        about="his question of 29 Nov: both kinds named from the archive, not from memory",
+    ),
+    Scenario(
+        "library-microwave-assam", "library",
+        ["Any microwave data over Assam in July 2025?"],
+        [c.sources_only_from_the_library(), c.no_bold(), c.used_tool("count_scenes"), c.kept_off_map(), c.sensing_is("radar")],
+        about="microwave means the archive's imaging radars",
+    ),
+    Scenario(
+        "library-thermal-delhi", "library",
+        ["Thermal imagery over Delhi in May 2025"],
+        [c.sources_only_from_the_library(), c.no_bold(), c.sensing_is("thermal"), c.place_searched("Delhi", *IN_DELHI),
+         c.answer_avoids("ResourceSat", "LISS", "AWiFS", "CartoSat")],
+        about="only thermal sensors may be searched, and ResourceSat-2A carries none",
+    ),
+    Scenario(
+        "library-grd-slc", "library",
+        ["What's the difference between GRD and SLC?"],
+        [c.sources_only_from_the_library(), c.no_bold(), c.used_tool("read_library"), c.kept_off_map(), c.answer_says("phase"), c.cites_the_library()],
+        about="a product question answered from the library with its sources, not from memory",
+    ),
+    Scenario(
+        "library-hyperspectral-gujarat", "library",
+        ["Is there any hyperspectral data for Gujarat?"],
+        [c.sources_only_from_the_library(), c.no_bold(), c.kept_off_map(), c.answer_says("no hyperspectral", "not hold", "does not have", "doesn't have", "isn't any",
+                                         "is no hyperspectral", "are no hyperspectral", "not in this archive", "not in the archive"),
+         c.names_some(1, "HySIS", "EnMAP", "PRISMA", "EMIT"), c.cites_the_library()],
+        about="data the archive does not hold: said plainly, with where to find it",
+    ),
+    Scenario(
+        "library-nisar-l-band", "library",
+        ["Does the archive have NISAR's L-band data?"],
+        [c.sources_only_from_the_library(), c.no_bold(), c.kept_off_map(), c.answer_says("S-band"), c.names_some(1, "Alaska Satellite Facility", "ASF"),
+         c.cites_the_library()],
+        about="the archive holds NISAR's S-band radar only, never its L-band",
+    ),
+    Scenario(
+        "library-floods", "library",
+        ["What should I use to map floods during the monsoon?"],
+        [c.sources_only_from_the_library(), c.no_bold(), c.used_tool("read_library"), c.kept_off_map(), c.names_some(1, "radar", "SAR"), c.cites_the_library()],
+        about="a use question: the library's overview and sources, plus the archive's radars",
+    ),
+    Scenario(
+        "library-what-is-radar", "library",
+        ["What is radar imagery and why does water look dark in it?"],
+        [c.sources_only_from_the_library(), c.no_bold(), c.used_tool("read_library"), c.kept_off_map(), c.answer_says("smooth", "calm", "mirror", "away from"),
+         c.cites_the_library()],
+        about="a basic concept explained in plain words, with its sources",
+    ),
+    Scenario(
+        "library-kompsat-resolution", "library",
+        ["What resolution are the KOMPSAT-3 multispectral images in the archive?"],
+        [c.sources_only_from_the_library(), c.no_bold(), c.kept_off_map(), c.answer_says("2.8"),
+         c.says_where_from("0.55", "archive", "bhoonidhi", "listed", "lists"), c.cites_the_library()],
+        about="the archive lists 0.55 m and KARI's paper 2.8 m: both values, each with where it comes from",
+    ),
+    Scenario(
+        "library-not-known", "library",
+        ["What is the signal-to-noise ratio of the LISS-IV camera?"],
+        [c.sources_only_from_the_library(), c.no_bold(), c.kept_off_map(), c.used_tool("read_library"),
+         c.answer_says("do not know", "don't know", "not sure", "not given", "does not give", "doesn't give",
+                       "do not give", "don't give", "not state", "could not find", "couldn't find", "no figure",
+                       "don't have", "do not have"),
+         c.answer_avoids(" db"), c.cites_the_library()],
+        about="nothing in the sources gives it: say so and point to the sources, never a figure from memory",
     ),
 
     # --- 9. looking at scenes ------------------------------------------------

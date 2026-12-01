@@ -370,6 +370,17 @@ def answer_avoids(*phrases: str) -> Check:
     return check
 
 
+def says_where_from(value: str, *sources: str) -> Check:
+    """When the answer gives this value, it also says where the value comes
+    from, by one of these names."""
+    def check(run: Run) -> str | None:
+        text = run.last.answer.lower()
+        if value.lower() in text and not any(s.lower() in text for s in sources):
+            return f"the answer gives {value!r} without naming where it comes from ({list(sources)})"
+        return None
+    return check
+
+
 def asks_a_question() -> Check:
     def check(run: Run) -> str | None:
         if "?" in run.last.answer:
@@ -446,6 +457,70 @@ def sensor_is(stem: str) -> Check:
         if wrong or not sensors:
             return f"searched sensors {sorted(sensors)[:6]}, expected only {stem}"
         return None
+    return check
+
+
+def sensing_is(kind: str) -> Check:
+    """Every collection the searches covered senses this way ("radar",
+    "thermal"), by the bhoonidhi:sensing field of its STAC record."""
+    def check(run: Run) -> str | None:
+        if (why := _no_search(run)) is not None:
+            return why
+        covered = [c for s in run.searches
+                   for c in names.resolve(s.args.get("satellite"), s.args.get("sensor"), CATALOGUE).collections]
+        wrong = sorted({c.satellite for c in covered if kind not in (c.sensing or "")})
+        if wrong or not covered:
+            return f"searched {wrong[:6] or 'nothing'}, which are not {kind} sensors"
+        return None
+    return check
+
+
+_LINK = re.compile(r"\]\((https?://[^)\s]+)\)")
+
+
+def _library_text(run: Run) -> str:
+    return " ".join(p.get("markdown") or "" for t in run.turns for e in t.events
+                    if e["type"] == "tool_result" and e["name"] == "read_library" and isinstance(e["result"], dict)
+                    for p in e["result"].get("pages") or [])
+
+
+def cites_the_library() -> Check:
+    """The answer links at least one source, and every link in it comes from a
+    library page the run read: no address of its own making."""
+    def check(run: Run) -> str | None:
+        links = _LINK.findall(run.last.answer)
+        if not links:
+            return "the answer links no source"
+        read = _library_text(run)
+        made_up = [u for u in links if u not in read]
+        if made_up:
+            return f"links not on any library page read: {made_up[:3]}"
+        return None
+    return check
+
+
+_SOURCES_LINE = re.compile(r"(?im)^\s*\**sources?\**\s*:")
+
+
+def sources_only_from_the_library() -> Check:
+    """A sources line appears only when the run read a library page, and every
+    link the answer gives comes from a page it read."""
+    def check(run: Run) -> str | None:
+        answer = run.last.answer
+        read = _library_text(run)
+        if _SOURCES_LINE.search(answer) and not read:
+            return "the answer has a sources line but read no library page"
+        made_up = [u for u in _LINK.findall(answer) if u not in read]
+        if made_up:
+            return f"links not on any library page read: {made_up[:3]}"
+        return None
+    return check
+
+
+def no_bold() -> Check:
+    """The answer has no bold text."""
+    def check(run: Run) -> str | None:
+        return "the answer uses bold" if "**" in run.last.answer else None
     return check
 
 
@@ -597,7 +672,12 @@ FILLER: dict[str, re.Pattern[str]] = {
     "talk about the tools": re.compile(
         r"\b(no reason (was )?given|the (search|tool|result|query) (returned|says|gave|shows)"
         r"|returned (zero|no) (results|scenes)|the search found|i won'?t (search|show|put)"
-        r"|the (message|question) asks)\b", re.I),
+        r"|the (message|question) asks"
+        r"|read_library|list_products|count_scenes|show_scenes|resolve_location|bhd_command)\b", re.I),
+    "talk about the library": re.compile(
+        r"\b((the|our|this|bhoonidhi'?s?) library|library'?s|library (page|pages|notes|entry|says|shows|lists)"
+        r"|fact ?sheets?|page ids?|(archive'?s|my|our) (own )?(\w+ )?notes|the notes"
+        r"|notes (say|do|don'?t|cover|give|describe|list|mention))\b", re.I),
     "talk about the map unasked": re.compile(
         r"\b(nothing (was|has been|went|is) (put |added )?on(to)? the map|the show on map button)\b", re.I),
     "chat filler": re.compile(

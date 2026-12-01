@@ -54,6 +54,10 @@ const MARKDOWN: Components = {
       {children}
     </a>
   ),
+  // A run of citations, [1,2], each number opening its source.
+  sup: ({ children }) => (
+    <sup className="ml-px text-[0.8em] font-medium text-fg-muted [&_a]:no-underline [&_a]:hover:underline">{children}</sup>
+  ),
   ul: ({ children }) => <ul className="my-1.5 list-disc space-y-0.5 pl-4">{children}</ul>,
   ol: ({ children }) => <ol className="my-1.5 list-decimal space-y-0.5 pl-4">{children}</ol>,
   li: ({ children }) => <li className="leading-relaxed">{children}</li>,
@@ -84,10 +88,57 @@ const MARKDOWN: Components = {
   td: ({ children }) => <td className="border-b border-border-default px-2 py-1 text-fg-muted">{children}</td>,
 }
 
+// A Markdown tree node, as far as the citation step reads it.
+type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; data?: Record<string, unknown> }
+
+// A link whose text is only a number, [2](https://...): a citation the API
+// numbered against the sources list the answer ends with.
+const isCitation = (n: MdNode | undefined) =>
+  n?.type === "link" &&
+  /^https?:\/\//.test(n.url ?? "") &&
+  n.children?.length === 1 &&
+  n.children[0]?.type === "text" &&
+  /^\d{1,3}$/.test(n.children[0].value ?? "")
+
+// Each run of citations side by side becomes one superscript, [1,2].
+function groupCitations(node: MdNode) {
+  if (!node.children) return
+  const out: MdNode[] = []
+  const kids = node.children
+  let i = 0
+  while (i < kids.length) {
+    const kid = kids[i]!
+    if (!isCitation(kid)) {
+      groupCitations(kid)
+      out.push(kid)
+      i++
+      continue
+    }
+    const run: MdNode[] = [kid]
+    let j = i + 1
+    while (j < kids.length) {
+      if (isCitation(kids[j])) run.push(kids[j]!)
+      else if (!(kids[j]!.type === "text" && /^[\s,;]*$/.test(kids[j]!.value ?? "") && isCitation(kids[j + 1]))) break
+      j++
+    }
+    const parts: MdNode[] = [{ type: "text", value: "[" }]
+    run.forEach((c, k) => {
+      if (k) parts.push({ type: "text", value: "," })
+      parts.push(c)
+    })
+    parts.push({ type: "text", value: "]" })
+    out.push({ type: "citations", data: { hName: "sup" }, children: parts })
+    i = j
+  }
+  node.children = out
+}
+
+const remarkCitations = () => (tree: MdNode) => groupCitations(tree)
+
 const Markdown = memo(function Markdown({ children }: { children: string }) {
   return (
     <div className="text-sm leading-relaxed">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN}>
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkCitations]} components={MARKDOWN}>
         {children}
       </ReactMarkdown>
     </div>

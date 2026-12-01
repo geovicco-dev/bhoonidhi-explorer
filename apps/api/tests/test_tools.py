@@ -152,7 +152,7 @@ def test_only_catalogue_tools_are_offered(monkeypatch):
     assert [s["function"]["name"] for s in tools.registry()[0]] == ["resolve_location"]
     monkeypatch.setattr(settings, "stac_api_url", "http://stac.test")
     names = {s["function"]["name"] for s in tools.registry()[0]}
-    assert names == {"resolve_location", "show_scenes", "count_scenes", "list_products", "bhd_command"}
+    assert names == {"resolve_location", "show_scenes", "count_scenes", "list_products", "bhd_command", "read_library"}
 
 
 def test_stac_public_url_falls_back_to_the_api_url(monkeypatch):
