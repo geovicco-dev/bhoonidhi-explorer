@@ -142,9 +142,31 @@ def stac_public_url() -> str | None:
     return url or None
 
 
+# How often a request the STAC API turns away as too many (429) is sent, and
+# the longest wait between tries, in seconds.
+_RATE_LIMIT_TRIES = 4
+_RATE_LIMIT_MAX_WAIT_S = 5.0
+
+# Sample reads in flight at once while the catalogue loads.
+_LOAD_READS_AT_ONCE = 8
+
+
+def _retry_after(r: httpx.Response) -> float:
+    try:
+        wait = float(r.headers.get("retry-after") or 1)
+    except ValueError:
+        wait = 1.0
+    return min(max(wait, 0.0), _RATE_LIMIT_MAX_WAIT_S)
+
+
 async def _stac(method: str, path: str, json: dict | None = None, timeout: float = 60) -> dict[str, Any]:
     async with httpx.AsyncClient(base_url=settings.stac_api_url, timeout=timeout) as client:
         r = await client.request(method, path, json=json)
+        for _ in range(_RATE_LIMIT_TRIES - 1):
+            if r.status_code != 429:
+                break
+            await asyncio.sleep(_retry_after(r))
+            r = await client.request(method, path, json=json)
         r.raise_for_status()
         return r.json()
 
@@ -171,22 +193,27 @@ async def catalogue() -> list[names.Collection]:
         return _catalogue_cache
     # The API pages collections (10 by default); ask for all of them.
     raw = (await _stac("GET", "/collections?limit=1000")).get("collections", [])
+    gate = asyncio.Semaphore(_LOAD_READS_AT_ONCE)
 
-    async def selections(cid: str) -> list[str]:
-        """Every SELECTION value in a collection. One collection can hold
-        several product levels (Sentinel-2 MSI holds Level-1C and Level-2A),
-        so a sample is taken rather than a single item."""
+    async def selections(cid: str) -> list[str] | None:
+        """Every SELECTION value in a collection, or None when the read
+        failed. One collection can hold several product levels (Sentinel-2
+        MSI holds Level-1C and Level-2A), so a sample is taken rather than a
+        single item."""
         try:
-            data = await _stac("POST", "/search", json={
-                "collections": [cid], "limit": _LEVEL_SAMPLE,
-                "fields": {"include": ["properties.SELECTION"], "exclude": ["geometry", "assets", "links"]},
-            })
+            async with gate:
+                data = await _stac("POST", "/search", json={
+                    "collections": [cid], "limit": _LEVEL_SAMPLE,
+                    "fields": {"include": ["properties.SELECTION"], "exclude": ["geometry", "assets", "links"]},
+                })
         except httpx.HTTPError:
-            return []
+            return None
         seen = ((f.get("properties") or {}).get("SELECTION") for f in data.get("features") or [])
         return list(dict.fromkeys(s for s in seen if s))
 
-    sampled = await asyncio.gather(*(selections(c["id"]) for c in raw))
+    read = await asyncio.gather(*(selections(c["id"]) for c in raw))
+    whole = all(sels is not None for sels in read)
+    sampled = [sels or [] for sels in read]
     by_platform: dict[str, str] = {}
     for c, sels in zip(raw, sampled, strict=True):
         s = c.get("summaries") or {}
@@ -197,13 +224,16 @@ async def catalogue() -> list[names.Collection]:
     # The portal's own list of products, which is complete where a sample is
     # not. Falls back to the sample when the `bhd` cache is missing.
     from_archive = archive.selections()
+    # The portal's satellite names by lower-case platform id, for a collection
+    # whose sample read gave nothing.
+    portal_names = {name.lower(): name for name in archive.satellites()}
 
     out = []
     for c, sels in zip(raw, sampled, strict=True):
         s = c.get("summaries") or {}
         platform = (s.get("platform") or [""])[0]
         interval = (((c.get("extent") or {}).get("temporal") or {}).get("interval") or [[None, None]])[0]
-        satellite = by_platform.get(platform) or platform.upper()
+        satellite = by_platform.get(platform) or portal_names.get(platform.lower()) or platform.upper()
         sensor = (s.get("instruments") or [""])[0]
         out.append(names.Collection(
             id=c["id"],
@@ -218,28 +248,35 @@ async def catalogue() -> list[names.Collection]:
             # no longer lists.
             products=tuple(dict.fromkeys([*from_archive.get(f"{satellite}_{sensor}", ()), *sels])),
         ))
-    out = await _with_unlisted_bare_products(out)
-    _catalogue_cache = out
+    out = await _with_unlisted_bare_products(out, gate)
+    # A load with a failed read is used for this call only, so the next call
+    # reads the catalogue again instead of keeping the gaps until a restart.
+    if whole:
+        _catalogue_cache = out
     return out
 
 
-async def _with_unlisted_bare_products(cat: list[names.Collection]) -> list[names.Collection]:
+async def _with_unlisted_bare_products(
+    cat: list[names.Collection], gate: asyncio.Semaphore | None = None,
+) -> list[names.Collection]:
     """Add the product with no suffix ("IRS-1A_LISS1") to a collection that
     holds named products when its scenes are in the catalogue but neither the
     portal's list nor the sample named it: the portal can drop a product from
     its list and keep serving it."""
+    gate = gate or asyncio.Semaphore(_LOAD_READS_AT_ONCE)
 
     async def holds(c: names.Collection) -> bool:
         bare = f"{c.satellite}_{c.sensor}"
         if bare in c.products or not names.levels(c):
             return False
         try:
-            data = await _stac("POST", "/search", json={
-                "collections": [c.id], "limit": 1,
-                "fields": {"include": ["id"], "exclude": ["geometry", "assets", "links"]},
-                "filter-lang": "cql2-json",
-                "filter": {"op": "=", "args": [{"property": "SELECTION"}, bare]},
-            })
+            async with gate:
+                data = await _stac("POST", "/search", json={
+                    "collections": [c.id], "limit": 1,
+                    "fields": {"include": ["id"], "exclude": ["geometry", "assets", "links"]},
+                    "filter-lang": "cql2-json",
+                    "filter": {"op": "=", "args": [{"property": "SELECTION"}, bare]},
+                })
         except httpx.HTTPError:
             return False
         return bool(data.get("features"))
