@@ -71,7 +71,7 @@ wheels = [
 
 [[package]]
 name = "bhoonidhi-api"
-version = "0.4.1"
+version = "0.4.2"
 source = { editable = "apps/api" }
 dependencies = [
     { name = "anthropic" },
