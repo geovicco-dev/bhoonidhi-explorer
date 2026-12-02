@@ -139,6 +139,24 @@ def test_the_models_own_numbers_follow_the_order_the_sources_are_cited_in():
         "Sources:\n1. [Lee and Oh](https://l.example/b)\n2. [KARI page](https://k.example/a)")
 
 
+def test_a_pointer_to_a_library_page_never_reaches_the_user():
+    text = ("Sentinel-1 is held as 4 collections from 2019 to today. [read_library: sentinel1-csar]\n\n"
+            "Radar sees through cloud [1].\n\nSources:\n1. [S1 Mission](https://e.example/s1)")
+    assert tidy_answer(text) == (
+        "Sentinel-1 is held as 4 collections from 2019 to today.\n\n"
+        "Radar sees through cloud[1](https://e.example/s1).\n\n"
+        "Sources:\n1. [S1 Mission](https://e.example/s1)")
+
+
+def test_a_number_with_no_source_in_the_list_is_dropped():
+    text = ("Sentinel-1 is a C-band radar [1]. The archive lists it at 20 m [2]. Both hold [1, 3].\n\n"
+            "Sources:\n1. [S1 Mission](https://e.example/s1)")
+    assert tidy_answer(text) == (
+        "Sentinel-1 is a C-band radar[1](https://e.example/s1). The archive lists it at 20 m. "
+        "Both hold[1](https://e.example/s1).\n\n"
+        "Sources:\n1. [S1 Mission](https://e.example/s1)")
+
+
 def test_a_cited_source_with_no_sources_list_gets_one():
     assert tidy_answer("It works at night too! ([NASA](https://n.example/sar))") == (
         "It works at night too! [1](https://n.example/sar)\n\nSources:\n1. [NASA](https://n.example/sar)")

@@ -486,7 +486,7 @@ SCENARIOS: list[Scenario] = [
     Scenario(
         "library-grd-slc", "library",
         ["What's the difference between GRD and SLC?"],
-        [c.sources_only_from_the_library(), c.no_bold(), c.used_tool("read_library"), c.kept_off_map(), c.answer_says("phase"), c.cites_the_library()],
+        [c.sources_only_from_the_library(), c.no_bold(), c.used_tool("read_library"), c.kept_off_map(), c.answer_says("phase"), c.cites_the_library(), c.numbers_its_sources()],
         about="a product question answered from the library with its sources, not from memory",
     ),
     Scenario(
@@ -494,34 +494,34 @@ SCENARIOS: list[Scenario] = [
         ["Is there any hyperspectral data for Gujarat?"],
         [c.sources_only_from_the_library(), c.no_bold(), c.kept_off_map(), c.answer_says("no hyperspectral", "not hold", "does not have", "doesn't have", "isn't any",
                                          "is no hyperspectral", "are no hyperspectral", "not in this archive", "not in the archive"),
-         c.names_some(1, "HySIS", "EnMAP", "PRISMA", "EMIT"), c.cites_the_library()],
+         c.names_some(1, "HySIS", "EnMAP", "PRISMA", "EMIT"), c.cites_the_library(), c.numbers_its_sources()],
         about="data the archive does not hold: said plainly, with where to find it",
     ),
     Scenario(
         "library-nisar-l-band", "library",
         ["Does the archive have NISAR's L-band data?"],
         [c.sources_only_from_the_library(), c.no_bold(), c.kept_off_map(), c.answer_says("S-band"), c.names_some(1, "Alaska Satellite Facility", "ASF"),
-         c.cites_the_library()],
+         c.cites_the_library(), c.numbers_its_sources()],
         about="the archive holds NISAR's S-band radar only, never its L-band",
     ),
     Scenario(
         "library-floods", "library",
         ["What should I use to map floods during the monsoon?"],
-        [c.sources_only_from_the_library(), c.no_bold(), c.used_tool("read_library"), c.kept_off_map(), c.names_some(1, "radar", "SAR"), c.cites_the_library()],
+        [c.sources_only_from_the_library(), c.no_bold(), c.used_tool("read_library"), c.kept_off_map(), c.names_some(1, "radar", "SAR"), c.cites_the_library(), c.numbers_its_sources()],
         about="a use question: the library's overview and sources, plus the archive's radars",
     ),
     Scenario(
         "library-what-is-radar", "library",
         ["What is radar imagery and why does water look dark in it?"],
         [c.sources_only_from_the_library(), c.no_bold(), c.used_tool("read_library"), c.kept_off_map(), c.answer_says("smooth", "calm", "mirror", "away from"),
-         c.cites_the_library()],
+         c.cites_the_library(), c.numbers_its_sources()],
         about="a basic concept explained in plain words, with its sources",
     ),
     Scenario(
         "library-kompsat-resolution", "library",
         ["What resolution are the KOMPSAT-3 multispectral images in the archive?"],
         [c.sources_only_from_the_library(), c.no_bold(), c.kept_off_map(), c.answer_says("2.8"),
-         c.says_where_from("0.55", "archive", "bhoonidhi", "listed", "lists"), c.cites_the_library()],
+         c.says_where_from("0.55", "archive", "bhoonidhi", "listed", "lists"), c.cites_the_library(), c.numbers_its_sources()],
         about="the archive lists 0.55 m and KARI's paper 2.8 m: both values, each with where it comes from",
     ),
     Scenario(
@@ -531,7 +531,7 @@ SCENARIOS: list[Scenario] = [
          c.answer_says("do not know", "don't know", "not sure", "not given", "does not give", "doesn't give",
                        "do not give", "don't give", "not state", "could not find", "couldn't find", "no figure",
                        "don't have", "do not have"),
-         c.answer_avoids(" db"), c.cites_the_library()],
+         c.answer_avoids(" db"), c.cites_the_library(), c.numbers_its_sources()],
         about="nothing in the sources gives it: say so and point to the sources, never a figure from memory",
     ),
 

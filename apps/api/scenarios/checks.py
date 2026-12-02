@@ -499,6 +499,22 @@ def cites_the_library() -> Check:
     return check
 
 
+# A number-only link right after a word or punctuation, which the chat shows as a superscript.
+_INLINE_NUMBER = re.compile(r"[^\s(\[]\[\d+\]\(https?://")
+
+
+def numbers_its_sources() -> Check:
+    """An answer that ends with a sources list carries at least one source
+    number in its text."""
+    def check(run: Run) -> str | None:
+        answer = run.last.answer
+        head = _SOURCES_LINE.search(answer)
+        if head and not _INLINE_NUMBER.search(answer[:head.start()]):
+            return "the answer lists its sources but numbers none of them in its text"
+        return None
+    return check
+
+
 _SOURCES_LINE = re.compile(r"(?im)^\s*\**sources?\**\s*:")
 
 
