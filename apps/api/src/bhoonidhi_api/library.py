@@ -136,9 +136,11 @@ async def read_library(page: str) -> dict[str, Any]:
 
 
 _HOW_TO_ANSWER = (
-    "Give what these pages say as plain facts, each followed by its source's link in brackets, such as "
-    "([ESA](address)): name the publisher (ESA, NASA, NRSC, KARI) or say 'the published sources', and end "
-    "with 'Sources:' and the links you relied on. The user never sees these "
+    "Give what these pages say as plain facts. End every sentence that states a fact with the number of its "
+    "source in square brackets, such as 'Sentinel-1 carries a C-band radar [1].', and end the answer with "
+    "'Sources:' and a numbered list of the links you relied on, in that order, such as '1. [ESA](address)'. "
+    "A fact from the archive's own listing takes no number. "
+    "Name the publisher (ESA, NASA, NRSC, KARI) or say 'the published sources'. The user never sees these "
     "pages, so never mention them under any name. If they do not answer the question, say you don't have "
     "that and point to the sources to check."
 )

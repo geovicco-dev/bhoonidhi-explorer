@@ -12,6 +12,7 @@ from scenarios.checks import (
     gsd_at_most,
     kept_off_map,
     months,
+    numbers_its_sources,
     plain_voice,
     put_on_map,
     pushed_back,
@@ -116,6 +117,22 @@ def _turn(tool: str, args: dict, result: dict, prompt: str = "q") -> TurnRun:
 
 
 SCENE = {"id": "x", "date_of_pass": "2023-03-01", "gsd_m": 5.8}
+
+
+def _answered(text: str) -> Run:
+    return Run(turns=[TurnRun(prompt="q", events=[{"type": "answer", "text": text}])])
+
+
+def test_a_sourced_answer_must_number_a_source_in_its_text():
+    listed = "\n\nSources:\n1. [S1 Products | SentiWiki](https://e.example/s1), ESA"
+    # Haiku 5.5 on 0.4.1: the sources list alone.
+    bare = "GRD stands for Ground Range Detected. It keeps only the strength of the signal."
+    assert numbers_its_sources()(_answered(bare + listed)) == (
+        "the answer lists its sources but numbers none of them in its text")
+    numbered = "GRD stands for Ground Range Detected[1](https://e.example/s1)."
+    assert numbers_its_sources()(_answered(numbered + listed)) is None
+    # An answer with no sources list is left to the other checks.
+    assert numbers_its_sources()(_answered(bare)) is None
 
 
 def test_a_count_keeps_the_map_alone_and_a_show_puts_scenes_on_it():

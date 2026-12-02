@@ -294,6 +294,8 @@ _CITATION = re.compile(
     rf"|\[(?P<text>{_LINK_TEXT})\]\((?P<url>{_LINK_URL})\)"
 )
 _LIST_MARK = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+")
+# The library's pointer to another of its pages, "[read_library: <id>]", meant for the model only.
+_PAGE_POINTER = re.compile(r"[ \t]*\[read_library:[^\]\n]*\]")
 
 
 def _source_entries(block: str) -> list[str]:
@@ -338,10 +340,10 @@ def _cited(body: str, block: str, known: dict[str, str] | None = None) -> str:
         if m.group("run"):
             return gap + "".join(mark(t, u) for t, u in _WEB_LINK.findall(m.group("run")))
         if m.group("own"):
+            # A number with no entry in the list points at nothing and is dropped.
             picks = [int(n) for n in re.findall(r"\d+", m.group("own"))]
-            if not all(1 <= n <= len(firsts) for n in picks):
-                return m.group(0)
-            return gap + "".join(mark(*firsts[n - 1]) for n in picks)
+            marks = "".join(mark(*firsts[n - 1]) for n in picks if 1 <= n <= len(firsts))
+            return gap + marks if marks else ""
         text, url = m.group("text"), m.group("url")
         if text.strip().isdigit():
             return mark(text, url)
@@ -359,11 +361,12 @@ def _cited(body: str, block: str, known: dict[str, str] | None = None) -> str:
 
 
 def tidy_answer(text: str, given: set[str] | None = None, known: dict[str, str] | None = None) -> str:
-    """The answer as the user sees it: no bold, links only to the addresses
-    the conversation was given (given_urls), no offer at the end of its body
-    (without_offers), a sources block only when it still links a web page,
-    keeping just the lines that do, and numbered citations (_cited)."""
-    text = _only_given_links(_without_bold(text), given)
+    """The answer as the user sees it: no bold, no pointer to a library page,
+    links only to the addresses the conversation was given (given_urls), no
+    offer at the end of its body (without_offers), a sources block only when
+    it still links a web page, keeping just the lines that do, and numbered
+    citations (_cited)."""
+    text = _only_given_links(_without_bold(_PAGE_POINTER.sub("", text)), given)
     heads = list(_SOURCES_HEAD.finditer(text))
     if not heads:
         return _cited(without_offers(text), "", known)

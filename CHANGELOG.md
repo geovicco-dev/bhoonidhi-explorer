@@ -8,6 +8,10 @@
 - An open scene's card shows at the bottom centre of the map with the panel open as well as shrunk.
 - The bar's halo brightens to the GitHub button's strength while the panel is shrunk, and the panel slides open and shut smoothly instead of closing in a single frame.
 
+### Fixed
+
+- Answers about remote sensing carry their source numbers in the text, as 0.4.1 meant them to: a fact ends with a small superscript number that opens its source. In 0.4.1 the numbers appeared only when the model happened to write them, in fewer than half of the answers that listed sources. A number that matches no source, and the model's own pointers to its reference pages, no longer show in an answer.
+
 ## [0.4.1] - 2026-12-01
 
 ### Added
