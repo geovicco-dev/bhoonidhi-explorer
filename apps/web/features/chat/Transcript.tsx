@@ -289,7 +289,7 @@ export function Transcript() {
   const show = async (turn: number, args: Record<string, unknown>) => {
     setShowing(turn)
     try {
-      await showCounted(args)
+      if (await showCounted(args)) usePaletteStore.getState().setTab("scenes")
     } finally {
       setShowing(null)
     }
