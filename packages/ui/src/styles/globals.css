@@ -207,4 +207,15 @@ body {
         0 0 0 3px color-mix(in srgb, var(--bx-accent) 9%, transparent),
         0 0 16px 2px color-mix(in srgb, var(--bx-accent) 14%, transparent),
         0 24px 56px color-mix(in srgb, var(--bx-scrim) 55%, transparent);
+    transition: box-shadow 280ms ease, border-color 280ms ease;
+}
+
+/* Shrunk to its bar, the palette's halo steps up to the GitHub link's
+   strength, so the closed palette stands out on the map. */
+.bx-surface-strong.bx-halo-soft[data-open="false"] {
+    border-color: color-mix(in srgb, var(--bx-accent) 45%, var(--bx-border-strong));
+    box-shadow:
+        0 0 0 3px color-mix(in srgb, var(--bx-accent) 18%, transparent),
+        0 0 16px 2px color-mix(in srgb, var(--bx-accent) 28%, transparent),
+        0 6px 16px color-mix(in srgb, var(--bx-scrim) 30%, transparent);
 }

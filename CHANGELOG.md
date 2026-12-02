@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- The conversation panel stays open until you close it. Clicking or panning the map, or clicking a footprint, no longer shrinks it, and a search no longer moves it from the Session tab to Scenes, so an answer about remote sensing stays in view while scenes are on the map. Show on map and the query form still open the Scenes tab. Clicking the logo at the left of the bar opens and closes the panel, as Esc and Ctrl+K do.
+- An open scene's card shows at the bottom centre of the map with the panel open as well as shrunk.
+- The bar's halo brightens to the GitHub button's strength while the panel is shrunk, and the panel slides open and shut smoothly instead of closing in a single frame.
+
 ## [0.4.1] - 2026-12-01
 
 ### Added

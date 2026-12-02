@@ -48,6 +48,12 @@ const COMMAND_PREFIX = ">"
 // animation can be told apart by identity in onAnimationComplete.
 const PANEL_OPEN = { opacity: 1, height: "auto" }
 const PANEL_SHUT = { opacity: 0, height: 0 }
+// Height eases out over 280ms; the contents fade faster so they are gone
+// before the panel's lower edge passes them.
+const PANEL_EASE = {
+  height: { duration: 0.28, ease: [0.32, 0.72, 0, 1] as const },
+  opacity: { duration: 0.18, ease: "easeOut" as const },
+}
 
 function Key({ children }: { children: ReactNode }) {
   return (
@@ -247,26 +253,6 @@ export function CommandPalette() {
     if (expanded) inputRef.current?.focus()
   }, [expanded, path, view])
 
-  // A search that returns scenes switches to the Scenes tab.
-  const sceneBatch = useRef(scenes)
-  useEffect(() => {
-    if (scenes !== sceneBatch.current) {
-      sceneBatch.current = scenes
-      if (scenes.length) setTab("scenes")
-    }
-  }, [scenes, setTab])
-
-  // Clicking the map (anywhere outside the palette) shrinks it to the bar,
-  // except in the query form, where the map is where the area is drawn.
-  useEffect(() => {
-    if (!expanded || formView) return
-    const onDown = (e: PointerEvent) => {
-      if (shellRef.current && !shellRef.current.contains(e.target as Node)) collapse()
-    }
-    window.addEventListener("pointerdown", onDown)
-    return () => window.removeEventListener("pointerdown", onDown)
-  }, [expanded, collapse, formView])
-
   const pageId = path.at(-1)
   const page: PalettePage | null = pageId ? resolvePage(pageId) : null
   const trail = path.map((id) => resolvePage(id)?.title ?? id)
@@ -464,14 +450,13 @@ export function CommandPalette() {
       className="pointer-events-none absolute top-4 left-4 z-30 flex max-h-[calc(100vh-2rem)] w-[40rem] max-w-[calc(100vw-2rem-3.125rem)] flex-col gap-2"
     >
       <motion.div
-        layout
-        transition={{ type: "spring", stiffness: 520, damping: 40 }}
         role="dialog"
         aria-label="Command palette"
         // Open, the panel covers the map's left side: camera fits frame the
         // footprints in the map to its right. Shrunk, only the bar counts
         // (the input row's own top inset).
         data-map-inset={expanded ? "left" : undefined}
+        data-open={expanded ? "true" : "false"}
         className={[
           "bx-surface-strong bx-halo-soft pointer-events-auto flex flex-col overflow-hidden rounded-xl text-fg",
           expanded ? "max-h-[min(36rem,calc(100vh-2rem))] shadow-2xl" : "shadow-lg",
@@ -486,7 +471,23 @@ export function CommandPalette() {
           ) : formView ? (
             <IconFilter size={15} className="shrink-0 text-action" />
           ) : (
-            <TileMark busy={streaming} />
+            <button
+              type="button"
+              onClick={() => {
+                if (expanded) {
+                  collapse()
+                  inputRef.current?.blur()
+                } else {
+                  expand()
+                }
+              }}
+              aria-label={expanded ? "Close the panel" : "Open the panel"}
+              aria-expanded={expanded}
+              title={expanded ? "Close the panel (Esc or Ctrl K)" : "Open the panel (Ctrl K)"}
+              className="-m-1 flex shrink-0 rounded-md p-1 transition-colors hover:bg-surface-inset focus-visible:outline-2 focus-visible:outline-focus-ring"
+            >
+              <TileMark busy={streaming} />
+            </button>
           )}
           {formView && (
             <button
@@ -635,7 +636,7 @@ export function CommandPalette() {
               initial={PANEL_SHUT}
               animate={PANEL_OPEN}
               exit={PANEL_SHUT}
-              transition={{ duration: 0.18 }}
+              transition={PANEL_EASE}
               // Camera fits wait while it opens or shrinks (afterInsetsSettle).
               // After the shrink the mark stays until the panel leaves the
               // page: it still covers the map for a frame or two after its
@@ -645,7 +646,7 @@ export function CommandPalette() {
                 if (done !== PANEL_SHUT) panelRef.current?.removeAttribute("data-map-moving")
               }}
               ref={panelRef}
-              className="flex min-h-0 flex-1 flex-col border-t border-border-default"
+              className="flex min-h-0 flex-auto flex-col border-t border-border-default"
             >
               {view === "query" ? (
                 <div className="flex min-h-0 flex-1 flex-col" style={{ maxHeight: "26rem" }}>

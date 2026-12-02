@@ -3,7 +3,6 @@
 import { useCallback, useEffect } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { useChatStore } from "@/features/chat/store"
-import { usePaletteStore } from "@/features/palette/store"
 import { QuicklookControl } from "@/features/map/QuicklookControl"
 import { useScene } from "@/features/timeline/whole"
 import { DETAIL_CARD_WIDTH, SceneDetailCard } from "./SceneDetailCard"
@@ -58,12 +57,11 @@ function useClearOfCorners() {
   }, [])
 }
 
-// The selected scene's card at the bottom centre while the palette is shrunk
-// to its bar, with the quicklook's controls just above it. When it
+// The selected scene's card at the bottom centre, open palette or shrunk,
+// with the quicklook's controls just above it. When it
 // appears, the map fits the footprint into the space left between the bar
 // and the card.
 export function SelectedSceneCard() {
-  const expanded = usePaletteStore((s) => s.expanded)
   const selected = useScene(useChatStore((s) => s.selectedSceneId))
   const selectedSceneId = useChatStore((s) => s.selectedSceneId)
   const closeScene = useChatStore((s) => s.closeScene)
@@ -71,7 +69,7 @@ export function SelectedSceneCard() {
   const openOnMap = useChatStore((s) => s.openOnMap)
   const clearOfCorners = useClearOfCorners()
 
-  const scene = !expanded && selectedSceneId ? selected : undefined
+  const scene = selectedSceneId ? selected : undefined
   const steps = useCellSteps(scene)
 
   // After the card has laid out, so its height counts in the map padding.

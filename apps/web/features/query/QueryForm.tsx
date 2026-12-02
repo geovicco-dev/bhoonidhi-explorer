@@ -419,6 +419,9 @@ export function useRunQuery() {
     await withdraw()
     const ran = await runQuery(query, editingTurn)
     useQueryStore.setState(ran ? { running: false, editingTurn: null } : { running: false })
-    if (ran) setView("main")
+    if (ran) {
+      if (useChatStore.getState().scenes.length) usePaletteStore.getState().setTab("scenes")
+      setView("main")
+    }
   }
 }
