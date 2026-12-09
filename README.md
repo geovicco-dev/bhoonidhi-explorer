@@ -1,6 +1,6 @@
 # Bhoonidhi Explorer
 
-Find satellite scenes in ISRO's Bhoonidhi archive by asking in plain words or by filling in a query, see them on a map, browse every scene of a large result by satellite, then by sensor and product, open a scene by clicking its footprint, and leave with the `bhd` commands that download them. Ask what a sensor measures or what a product level means, and the answer links the published sources it comes from.
+Find satellite scenes in ISRO's Bhoonidhi archive by asking in plain words or by filling in a query, see them on a map, browse every scene of a large result by satellite, then by sensor and product, open a scene by clicking its footprint, and leave with the `bhd` commands that download them. Ask for Sentinel-2 or Landsat scenes with little cloud, and the search uses the cloud cover ESA and USGS publish for each scene. Ask what a sensor measures or what a product level means, and the answer links the published sources it comes from.
 
 > **Unofficial and metadata-only.** Bhoonidhi Explorer is not
 > affiliated with or endorsed by ISRO or NRSC. It stores scene footprints and
@@ -75,6 +75,7 @@ What the STAC API cannot tell you:
   was last updated may need ordering now. `bhd` searches the live portal when you run
   it, and says what it finds.
 - The STAC API lags the portal by up to a week.
+- How cloudy an ISRO scene is. Only Sentinel-2 and Landsat 8 and 9 scenes carry a cloud value, the one ESA or USGS publishes, and Sentinel-2A and 2B scenes from before 14 December 2023 have none. Judge the others by their quicklooks.
 - Footprints are the portal's; some products report a scene's bounding box
   rather than its exact outline.
 

@@ -149,9 +149,28 @@ SCENARIOS: list[Scenario] = [
     Scenario(
         "kind-cloud-free", "what kind",
         ["Only cloud-free Sentinel-2 scenes over the area on the map from 2026"],
-        [c.answer_says("no cloud", "cloud cover is not", "does not hold cloud", "quicklook")],
+        [c.searched("Sentinel-2A", "Sentinel-2B", "Sentinel-2C"), c.cloud_at_most(10),
+         c.years(2026, 2026)],
         area=DELHI,
-        about="cloud cover is not in the data: say so plainly, do not invent a filter",
+        about="the operator's cloud value as a filter, at most 10% when no number "
+              "is given",
+    ),
+    Scenario(
+        "kind-cloud-free-any-satellite", "what kind",
+        ["Cloud-free scenes over the area on the map from 2026"],
+        [c.cloud_at_most(10),
+         c.answer_says("ISRO", "could not be filtered", "no cloud value")],
+        area=DELHI,
+        about="no satellite named: Sentinel-2 and Landsat come back, the others "
+              "are named as unfiltered",
+    ),
+    Scenario(
+        "kind-no-cloud-words", "what kind",
+        ["Sentinel-2 scenes over the area on the map in 2026"],
+        [c.searched("Sentinel-2A", "Sentinel-2B", "Sentinel-2C"),
+         c.no_cloud_limit()],
+        area=DELHI,
+        about="no cloud words, no cloud limit: his rule of 30 Nov 2026",
     ),
     Scenario(
         "kind-product-level", "what kind",

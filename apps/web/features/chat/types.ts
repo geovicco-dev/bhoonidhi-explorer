@@ -34,6 +34,11 @@ export interface Scene {
   downloadable?: boolean
   // Ground resolution in metres, from the catalogue's gsd.
   gsd_m?: number | null
+  // Cloud percentage as the operator (ESA, USGS) published it; null for
+  // scenes without one.
+  cloud_cover?: number | null
+  // The operator's own record of the scene, which states that value.
+  operator_record?: { href: string; title?: string | null } | null
   footprint?: GeoJSON.Polygon | null
   center?: { lat: number; lon: number } | null
   // Public quicklook JPEG on the ISRO portal, or null.

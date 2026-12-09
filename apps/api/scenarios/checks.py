@@ -279,6 +279,32 @@ def gsd_at_most(metres: float) -> Check:
     return check
 
 
+def cloud_at_most(pct: float) -> Check:
+    """Every scene carries a cloud value no higher than `pct`."""
+    def check(run: Run) -> str | None:
+        if (why := _no_search(run)) is not None:
+            return why
+        wrong = [s for s in run.scenes
+                 if s.get("cloud_cover") is None or s["cloud_cover"] > pct]
+        if wrong:
+            seen = sorted({str(s.get("cloud_cover")) for s in wrong})
+            return (f"{len(wrong)} of {len(run.scenes)} scenes have no cloud value "
+                    f"or more than {pct}% (found {seen[:6]})")
+        return None
+    return check
+
+
+def no_cloud_limit() -> Check:
+    """No search carried a cloud limit: one is applied only when asked for."""
+    def check(run: Run) -> str | None:
+        if (why := _no_search(run)) is not None:
+            return why
+        limited = [s.args["max_cloud_pct"] for s in run.searches
+                   if s.args.get("max_cloud_pct") is not None]
+        return f"a search set max_cloud_pct {limited[0]} unasked" if limited else None
+    return check
+
+
 def _contains(footprint: dict[str, Any] | None, lon: float, lat: float) -> bool:
     if not footprint or footprint.get("type") != "Polygon":
         return False

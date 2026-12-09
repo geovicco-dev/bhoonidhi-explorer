@@ -79,7 +79,9 @@ _BASE_PROMPT = (
     "Never let a word the catalogue cannot filter pass without saying so. No "
     "scene records {not_recorded}. If the user asks for one of these, say "
     "plainly it is not recorded and what they can do instead; mention them "
-    "ONLY then, never as a list appended to an ordinary answer. A result with "
+    "ONLY then, never as a list appended to an ordinary answer. "
+    "{cloud}"
+    "A result with "
     "no scenes and a why_empty field has a known reason: give that reason, "
     "never a bare 'no scenes found'. "
     "This service never downloads. When the user wants data, call bhd_command "
@@ -143,10 +145,32 @@ _BASE_PROMPT = (
     "</example>"
 )
 
+# The cloud paragraph, while the STAC API has cloud values.
+_CLOUD_PROMPT = (
+    "Cloud cover: Sentinel-2 and Landsat scenes carry the cloud percentage "
+    "their operators, ESA and USGS, publish; ISRO's satellites have no cloud "
+    "value. A cloud value is a percentage: write it with the sign, as in "
+    "'0.9% cloud', never as a bare number. Pass max_cloud_pct only when the "
+    "user asks about cloud (10 for cloud-free or low cloud unless the user "
+    "gives a number); never add it to a search on your own. With no "
+    "satellite named, that search returns only satellites with a cloud "
+    "value: say in one sentence that the others, listed in left_out, could "
+    "not be filtered for cloud. A result with cloud_values_from gives, per "
+    "satellite, the date its cloud values start; a cloud search finds none "
+    "of its scenes before that date. Say so in one plain sentence with the "
+    "dates. For an ISRO satellite, say it has no cloud value "
+    "and offer its quicklooks to judge by eye. "
+)
 
-def system_prompt(area: dict[str, Any] | None = None) -> str:
+
+def system_prompt(area: dict[str, Any] | None = None, cloud: bool = False) -> str:
+    """The system prompt. `cloud` says the STAC API has cloud values; without
+    them the prompt is the one the explorer used before, cloud cover named as
+    not recorded."""
     prompt = _BASE_PROMPT.format(
-        today=tools.today().isoformat(), not_recorded=tools.NOT_RECORDED,
+        today=tools.today().isoformat(),
+        not_recorded=tools.NOT_RECORDED if cloud else tools.NOT_RECORDED_WITHOUT_CLOUD,
+        cloud=_CLOUD_PROMPT if cloud else "",
     )
     if area:
         prompt += " " + area_note(area)
@@ -490,8 +514,10 @@ async def _answer(
     history: list[dict[str, Any]] | None,
     area: dict[str, Any] | None,
 ) -> AsyncIterator[dict[str, Any]]:
-    specs, impls = tools.registry()
-    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt()}]
+    cloud = await tools.cloud_recorded()
+    specs, impls = tools.registry(cloud=cloud)
+    system = {"role": "system", "content": system_prompt(cloud=cloud)}
+    messages: list[dict[str, Any]] = [system]
     messages.extend(recent_history(renamed(history or []), settings.model_history_turns))
     messages.append({"role": "user", "content": user_message})
     if area:

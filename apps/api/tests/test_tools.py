@@ -7,6 +7,9 @@ import json
 import math
 import re
 import shlex
+import sys
+import time
+from datetime import date
 
 import httpx
 import pytest
@@ -56,6 +59,20 @@ ITEM = {
     "assets": {"thumbnail": {"href": "https://bhoonidhi.nrsc.gov.in/q/x.jpg"}},
 }
 
+# Collections whose queryables list a cloud value, and the date of their
+# oldest scene that has one.
+CLOUD_COLLECTIONS = {"sentinel-2b-msi"}
+CLOUD_FROM = "2024-06-01T05:00:00Z"
+ESA_RECORD = {
+    "rel": "via", "type": "application/geo+json", "title": "ESA record of this scene (Copernicus Data Space)",
+    "href": "https://stac.dataspace.copernicus.eu/v1/collections/sentinel-2-l2a/items/S2B_x",
+}
+CLOUDY_ITEM = {
+    **ITEM,
+    "properties": {**ITEM["properties"], tools.CLOUD_COVER: 7.4},
+    "links": [{"rel": "self", "href": "http://stac.test/x"}, ESA_RECORD],
+}
+
 
 class Seen(list):
     """The search bodies a fake catalogue received; `counts` holds the
@@ -99,11 +116,26 @@ def _fake(monkeypatch, features=None, more=False, count_status=200, availability
                 return httpx.Response(200, json={"aggregations": [{"name": "total_count", "value": n}]})
             seen.counts.append(body)
             return httpx.Response(count_status, json=COUNTED if count_status == 200 else {"detail": "too long"})
+        if request.url.path == "/queryables":
+            # The STAC API's own queryables list a field any collection has.
+            props = {"gsd": {"type": "number"}}
+            if CLOUD_COLLECTIONS:
+                props[tools.CLOUD_COVER] = {"type": "number"}
+            return httpx.Response(200, json={"properties": props})
+        if request.url.path.endswith("/queryables"):
+            cid = request.url.path.split("/")[2]
+            props = {"gsd": {"type": "number"}}
+            if cid in CLOUD_COLLECTIONS:
+                props[tools.CLOUD_COVER] = {"type": "number"}
+            return httpx.Response(200, json={"properties": props})
         if request.url.path == "/search":
             body = json.loads(request.content)
             # Loading the catalogue asks each collection for its SELECTION
             # values only; a real search asks for the full item fields.
             if body.get("fields", {}).get("exclude") == ["geometry", "assets", "links"]:
+                # The oldest scene with a cloud value.
+                if (body.get("filter") or {}).get("op") == ">=":
+                    return httpx.Response(200, json={"features": [{"properties": {"datetime": CLOUD_FROM}}]})
                 sels = SELECTIONS.get(body["collections"][0], [])
                 # A lookup of one SELECTION value finds it only if the items carry it.
                 if (body.get("filter") or {}).get("op") == "=":
@@ -117,6 +149,9 @@ def _fake(monkeypatch, features=None, more=False, count_status=200, availability
     real = httpx.AsyncClient
     monkeypatch.setattr(settings, "stac_api_url", "http://stac.test")
     monkeypatch.setattr(tools, "_catalogue_cache", None)
+    monkeypatch.setattr(tools, "_cloud_cache", {})
+    monkeypatch.setattr(tools, "_cloud_from_cache", {})
+    monkeypatch.setattr(tools, "_cloud_recorded_cache", None)
     monkeypatch.setattr(tools.httpx, "AsyncClient",
                         lambda *a, **k: real(*a, **{**k, "transport": httpx.MockTransport(handler)}))
     return seen
@@ -751,9 +786,237 @@ def test_every_search_names_what_the_catalogue_cannot_filter(fake_stac):
 def test_the_prompt_names_what_the_catalogue_cannot_filter():
     """In the prompt, not in every search result: a list attached to every
     result gets recited in every answer, which crowds out the reply."""
-    prompt = agent.system_prompt()
-    assert "cloud cover" in prompt and "quicklook" in prompt
+    prompt = agent.system_prompt(cloud=True)
     assert "off-nadir" in prompt and "ascending or descending" in prompt
+    assert "cloud cover or cloud percentage" not in prompt
+
+
+def test_without_cloud_values_the_prompt_and_tool_are_as_before(monkeypatch):
+    """A STAC API whose queryables list no cloud value gets today's explorer:
+    cloud cover named as not recorded, quicklooks offered, no cloud limit."""
+    prompt = agent.system_prompt(cloud=False)
+    assert "No scene records cloud cover or cloud percentage (offer the quicklook" in prompt
+    assert "max_cloud_pct" not in prompt and "ESA and USGS" not in prompt
+    monkeypatch.setattr(settings, "stac_api_url", "http://stac.test")
+    specs, _ = tools.registry(cloud=False)
+    search = next(s for s in specs if s["function"]["name"] == "show_scenes")
+    count = next(s for s in specs if s["function"]["name"] == "count_scenes")
+    assert "max_cloud_pct" not in search["function"]["parameters"]["properties"]
+    assert "max_cloud_pct" not in count["function"]["parameters"]["properties"]
+
+
+def test_without_cloud_values_the_agent_is_told_cloud_is_not_recorded(fake_stac, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "CLOUD_COLLECTIONS", set())
+    assert asyncio.run(tools.cloud_recorded()) is False
+    # A saved turn with a cloud limit, run again, answers with the reason.
+    out = asyncio.run(tools.search_catalog("2024-01-01", "2024-01-31", 1, 1, 2, 2, max_cloud_pct=10))
+    assert out["status"] == "ok" and fake_stac == [] and tools._cloud_cache == {}
+
+
+def test_a_stac_api_that_cannot_answer_counts_as_no_cloud_values(monkeypatch):
+    async def stac(method, path, json=None, timeout=60):
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(settings, "stac_api_url", "http://stac.test")
+    monkeypatch.setattr(tools, "_stac", stac)
+    monkeypatch.setattr(tools, "_cloud_recorded_cache", None)
+    assert asyncio.run(tools.cloud_recorded()) is False
+
+
+def test_the_prompt_says_which_satellites_have_a_cloud_value():
+    prompt = agent.system_prompt(cloud=True)
+    assert "Sentinel-2 and Landsat" in prompt and "ESA and USGS" in prompt
+    assert "ISRO's satellites have no cloud value." in prompt
+    assert "'0.9% cloud'" in prompt
+    assert "max_cloud_pct" in prompt and "left_out" in prompt and "cloud_values_from" in prompt
+
+
+def test_no_cloud_limit_unless_the_user_asks(monkeypatch):
+    """His rule (30 Nov 2026): no cloud filter by default. The prompt keeps
+    the limit for cloud words, and a search without it filters nothing on
+    cloud while each scene still carries its value."""
+    prompt = agent.system_prompt(cloud=True)
+    assert "Pass max_cloud_pct only when the user asks about cloud" in prompt
+    assert "never add it to a search on your own" in prompt
+    _fake(monkeypatch, features=[CLOUDY_ITEM])
+    out = asyncio.run(tools.search_catalog("2024-01-01", "2024-01-31", 1, 1, 2, 2))
+    assert "eo:cloud_cover" not in json.dumps(out["search"])
+    assert "max_cloud_pct" not in out["searched"] and "left_out" not in out
+    assert out["scenes"][0]["cloud_cover"] == 7.4
+    assert tools._cloud_cache == {}
+
+
+def test_a_cloud_limit_searches_only_collections_with_cloud_values(fake_stac):
+    """Which collections carry a value comes from their queryables; the rest
+    are left out and named."""
+    out = asyncio.run(tools.search_catalog("2024-01-01", "2024-12-31", 1, 1, 2, 2, max_cloud_pct=10))
+    body = fake_stac[0]
+    assert body["collections"] == ["sentinel-2b-msi"]
+    assert body["filter"] == {"op": "<=", "args": [{"property": "eo:cloud_cover"}, 10]}
+    assert out["searched"]["max_cloud_pct"] == 10
+    assert out["left_out"] == {
+        "reason": "no cloud value in the STAC API",
+        "satellites": ["ResourceSat-2", "ResourceSat-2A", "Sentinel-1B"],
+    }
+    # The search reaches back before the oldest value, so the date is given.
+    assert out["cloud_values_from"] == {"Sentinel-2B": "2024-06-01"}
+    # The Scenes tab's counts and pages reuse the search with its filter.
+    assert out["search"]["filter"] == body["filter"]
+
+
+def test_a_count_takes_the_cloud_limit_the_same_way(fake_stac):
+    out = asyncio.run(tools.count_scenes(
+        "2025-01-01", "2025-12-31", 1, 1, 2, 2, satellite="Sentinel-2B", max_cloud_pct=10))
+    assert out["status"] == "ok" and out["searched"]["max_cloud_pct"] == 10
+    assert fake_stac.counts[0]["collections"] == ["sentinel-2b-msi"]
+    assert fake_stac.counts[0]["filter"] == {"op": "<=", "args": [{"property": "eo:cloud_cover"}, 10]}
+
+
+def test_a_cloud_limit_inside_the_dates_with_values_gives_no_start_date(fake_stac):
+    out = asyncio.run(tools.search_catalog("2025-01-01", "2025-12-31", 1, 1, 2, 2, max_cloud_pct=10))
+    assert "cloud_values_from" not in out
+
+
+def test_an_empty_cloud_search_before_the_values_says_when_they_start(monkeypatch):
+    _fake(monkeypatch, features=[])
+    out = asyncio.run(tools.search_catalog(
+        "2021-01-01", "2021-12-31", 1, 1, 2, 2, satellite="Sentinel-2B", max_cloud_pct=10))
+    assert out["count"] == 0
+    assert out["why_empty"] == [
+        "Sentinel-2B cloud values start on 2024-06-01, though its scenes go back further"]
+
+
+def test_an_empty_cloud_search_with_values_inside_the_dates_gives_no_start_reason(monkeypatch):
+    _fake(monkeypatch, features=[])
+    out = asyncio.run(tools.search_catalog(
+        "2024-01-01", "2024-12-31", 1, 1, 2, 2, satellite="Sentinel-2B", max_cloud_pct=10))
+    assert out["count"] == 0
+    assert not any("cloud values start" in reason for reason in out.get("why_empty", []))
+
+
+def test_each_satellite_whose_cloud_values_start_late_gets_its_own_reason():
+    """A satellite with no scenes in the period gets only the reason about
+    its first scene; one with scenes but no cloud values yet gets the
+    cloud-values reason."""
+    def msi(satellite, start):
+        return tools.names.Collection(
+            id=f"{satellite.lower()}-msi", platform=satellite.lower(), satellite=satellite,
+            sensor="MSI", start=start)
+
+    cat = [msi("Sentinel-2A", "2015-06-23"), msi("Sentinel-2B", "2017-03-07"),
+           msi("Sentinel-2C", "2025-02-23")]
+    since = {"Sentinel-2A": "2023-12-14", "Sentinel-2B": "2023-12-14", "Sentinel-2C": "2025-02-23"}
+    out = tools._nothing_found(cat, [(date(2021, 1, 1), date(2021, 12, 31))], since)
+    assert out is not None
+    assert out["why_empty"] == [
+        "Sentinel-2C MSI starts on 2025-02-23",
+        "Sentinel-2A cloud values start on 2023-12-14, though its scenes go back further",
+        "Sentinel-2B cloud values start on 2023-12-14, though its scenes go back further",
+    ]
+
+
+def test_a_cloud_limit_combines_with_the_other_filters(fake_stac):
+    asyncio.run(tools.search_catalog(
+        "2024-01-01", "2024-01-31", 1, 1, 2, 2, satellite="Sentinel-2B",
+        product_level="Level-2A", max_resolution_m=10, max_cloud_pct=5))
+    f = fake_stac[0]["filter"]
+    assert [c["op"] for c in f["args"]] == ["<=", "<=", "in"]
+    assert f["args"][1] == {"op": "<=", "args": [{"property": "eo:cloud_cover"}, 5]}
+
+
+def test_a_named_satellite_with_no_cloud_value_is_not_searched(fake_stac):
+    out = asyncio.run(tools.search_catalog(
+        "2024-01-01", "2024-01-31", 1, 1, 2, 2, satellite="ResourceSat-2A", sensor="LISS-IV", max_cloud_pct=10))
+    assert fake_stac == []
+    assert out["count"] == 0 and out["search"] is None
+    assert out["why_empty"] == ["ResourceSat-2A LISS4(MX23) has no cloud value in the STAC API"]
+    assert "left_out" not in out
+
+
+def test_a_cloud_limit_with_no_values_anywhere_says_so(fake_stac, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "CLOUD_COLLECTIONS", set())
+    out = asyncio.run(tools.search_catalog("2024-01-01", "2024-01-31", 1, 1, 2, 2, max_cloud_pct=10))
+    assert fake_stac == []
+    assert out["why_empty"] == ["no satellite in the STAC API has a cloud value"]
+
+
+def test_a_cloud_limit_out_of_range_is_refused(fake_stac):
+    out = asyncio.run(tools.search_catalog("2024-01-01", "2024-01-31", 1, 1, 2, 2, max_cloud_pct=120))
+    assert out["status"] == "invalid_request" and "between 0 and 100" in out["error"]
+
+
+def test_no_cloud_limit_reads_no_queryables(fake_stac):
+    asyncio.run(tools.search_catalog("2024-01-01", "2024-01-31", 1, 1, 2, 2))
+    assert tools._cloud_cache == {}
+    assert "eo:cloud_cover" not in json.dumps(fake_stac[0].get("filter"))
+
+
+def test_a_queryables_read_turned_away_is_tried_again(monkeypatch):
+    calls = []
+
+    async def stac(method, path, json=None, timeout=60):
+        calls.append(path)
+        if len(calls) == 1:
+            request = httpx.Request(method, f"http://stac.test{path}")
+            response = httpx.Response(429, headers={"retry-after": "0"}, request=request)
+            raise httpx.HTTPStatusError("429", request=request, response=response)
+        return {"properties": {tools.CLOUD_COVER: {}}}
+
+    monkeypatch.setattr(tools, "_stac", stac)
+    monkeypatch.setattr(tools, "_cloud_cache", {})
+    monkeypatch.setattr(tools, "_cloud_recorded_cache", (time.monotonic(), True))
+    cat = [tools.names.Collection(
+        id="sentinel-2b-msi", platform="sentinel-2b", satellite="Sentinel-2B", sensor="MSI")]
+    assert asyncio.run(tools.with_cloud_values(cat)) == {"sentinel-2b-msi"}
+    assert len(calls) == 2
+
+
+def test_the_dates_values_start_are_given_per_satellite(monkeypatch):
+    """The first release: Sentinel-2 from 14 Dec 2023, Landsat 8 from March
+    2017, Landsat 9 from April 2022. A search from 2020 names the two that
+    start later, each with its own date, and not Landsat 8."""
+    firsts = {"sentinel-2a-msi": "2023-12-14", "sentinel-2b-msi": "2023-12-14",
+              "landsat-8-oli-tirs": "2017-03-02", "landsat-9-oli-tirs": "2022-04-05"}
+
+    async def first(cid):
+        return firsts[cid]
+
+    monkeypatch.setattr(tools, "_first_cloud_value", first)
+    cat = [tools.names.Collection(id=cid, platform=cid, satellite=sat, sensor="x") for cid, sat in [
+        ("sentinel-2a-msi", "Sentinel-2A"), ("sentinel-2b-msi", "Sentinel-2B"),
+        ("landsat-8-oli-tirs", "LandSat-8"), ("landsat-9-oli-tirs", "LandSat-9")]]
+    since = asyncio.run(tools.cloud_values_from(cat, date(2020, 1, 1)))
+    assert since == {"LandSat-9": "2022-04-05", "Sentinel-2A": "2023-12-14", "Sentinel-2B": "2023-12-14"}
+    assert asyncio.run(tools.cloud_values_from(cat, date(2024, 1, 1))) == {}
+
+
+@pytest.mark.parametrize("stored, shown", [
+    (43.4018931589477, 43.4), (3.58, 3.58), (0.9, 0.9), (0.0, 0), (12.346, 12.35), (100.0, 100),
+])
+def test_a_cloud_value_is_shown_with_at_most_two_decimals(stored, shown):
+    assert tools.cloud_shown(stored) == shown
+    assert json.dumps(tools.cloud_shown(stored)) == json.dumps(shown)
+
+
+def test_a_scene_carries_its_cloud_value_and_operator_record(monkeypatch):
+    _fake(monkeypatch, features=[CLOUDY_ITEM, {**ITEM, "id": "no-value"}])
+    out = asyncio.run(tools.search_catalog("2024-01-01", "2024-01-31", 1, 1, 2, 2, satellite="Sentinel-2B"))
+    with_value, without = out["scenes"]
+    assert with_value["cloud_cover"] == 7.4
+    assert with_value["operator_record"] == {"href": ESA_RECORD["href"], "title": ESA_RECORD["title"]}
+    assert without["cloud_cover"] is None and without["operator_record"] is None
+    # The items' links are asked for, so the via link arrives.
+    assert "links" in tools._FIELDS["include"] and "exclude" not in tools._FIELDS
+    sample = json.loads(tools.for_model("search_catalog", out))["sample_scenes"]
+    assert sample[0]["cloud_pct"] == 7.4 and "cloud_pct" not in sample[1]
+
+
+def test_the_model_sees_the_shown_value_and_the_scene_keeps_the_stored_one(monkeypatch):
+    long = {**CLOUDY_ITEM, "properties": {**CLOUDY_ITEM["properties"], tools.CLOUD_COVER: 43.4018931589477}}
+    _fake(monkeypatch, features=[long])
+    out = asyncio.run(tools.search_catalog("2024-01-01", "2024-01-31", 1, 1, 2, 2, satellite="Sentinel-2B"))
+    assert out["scenes"][0]["cloud_cover"] == 43.4018931589477
+    assert json.loads(tools.for_model("search_catalog", out))["sample_scenes"][0]["cloud_pct"] == 43.4
 
 
 def test_date_windows_alone_are_enough(fake_stac):
