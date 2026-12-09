@@ -162,7 +162,7 @@ def agent_run(monkeypatch, router, question="scenes over Agra"):
                                              "parameters": {"type": "object", "properties": {"name": {"type": "string"}},
                                                             "required": ["name"]}}}
     monkeypatch.setattr(models, "backend", lambda: router)
-    monkeypatch.setattr(tools, "registry", lambda: ([spec], {"resolve_location": resolve_location}))
+    monkeypatch.setattr(tools, "registry", lambda **_: ([spec], {"resolve_location": resolve_location}))
 
     async def collect():
         return [e async for e in agent.run_agent(question)]

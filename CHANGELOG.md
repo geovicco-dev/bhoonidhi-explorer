@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- You can ask for Sentinel-2 or Landsat 8 and 9 scenes with little cloud, such as "cloud-free Sentinel-2 over Delhi in November 2025" or "Landsat 9 over Bhopal with under 20% cloud". The search keeps only scenes at or below that share of cloud, using the cloud cover ESA and USGS publish for each scene, which the STAC API carries. "Cloud-free" or "low cloud" with no number means 10% or less. A count takes the same limit, so it agrees with the scenes it puts on the map. A search that does not mention cloud applies no limit.
+- A scene card shows the scene's cloud cover, for example "Cloud (%) 5.12 ESA". The agency's name links to its own record of the scene, where the same value is published.
+- When a low-cloud search leaves satellites out or finds nothing, the answer says why: ISRO's satellites have no cloud value, and each satellite's cloud values start on a date the answer names, such as 14 December 2023 for Sentinel-2A and 2B.
+
 ## [0.4.2] - 2026-12-02
 
 ### Changed

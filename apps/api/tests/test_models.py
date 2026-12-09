@@ -47,7 +47,7 @@ def run(monkeypatch, fake: FakeModel, question: str, history=None, area=None) ->
                                              "parameters": {"type": "object", "properties": {"name": {"type": "string"}},
                                                             "required": ["name"]}}}
     monkeypatch.setattr(models, "backend", lambda: fake)
-    monkeypatch.setattr(tools, "registry", lambda: ([spec], {"resolve_location": resolve_location}))
+    monkeypatch.setattr(tools, "registry", lambda **_: ([spec], {"resolve_location": resolve_location}))
 
     async def collect():
         return [e async for e in agent.run_agent(question, history, area)]
@@ -151,7 +151,10 @@ def test_strict_tools_stay_within_anthropics_limits_on_the_real_tool_specs(monke
     specs, _ = tools.registry()
     # More optional parameters across these tools than Anthropic allows in
     # strict tools (24), so only some of them can be strict.
-    assert sum(models.optional_count(s["function"]["parameters"]) for s in specs) == 44
+    assert sum(models.optional_count(s["function"]["parameters"]) for s in specs) == 46
+    # Without cloud values the tools are the ones before them.
+    plain_specs, _ = tools.registry(cloud=False)
+    assert sum(models.optional_count(s["function"]["parameters"]) for s in plain_specs) == 44
     converted = models.anthropic_tools(specs)
     assert [t["name"] for t in converted] == [s["function"]["name"] for s in specs]
     strict = [t for t in converted if t.get("strict")]

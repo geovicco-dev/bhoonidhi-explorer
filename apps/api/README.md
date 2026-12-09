@@ -53,11 +53,21 @@ in the STAC API's items when it is missing. Refresh it with
 
 The agent says how it read the question: which months a season meant, which
 dates it covered, and when a word has no single meaning ("dry periods") it
-asks rather than choosing. A word the STAC API cannot filter (cloud cover,
-pass direction, sun angle, off-nadir) is named as not recorded instead of
-being quietly dropped, and an empty result carries its reason when the
+asks rather than choosing. A word the STAC API cannot filter (pass
+direction, sun angle, off-nadir) is named as not recorded instead of being
+quietly dropped, and an empty result carries its reason when the
 collection records know it ("Sentinel-1B SAR(IW) has nothing after
 2021-12-19").
+
+Cloud cover is a filter where the STAC API holds it: Sentinel-2 and Landsat
+scenes carry the cloud percentage ESA and USGS publish. The scene card shows
+it as `Cloud (%) 0.9 USGS`, at most two decimals, the operator's name linking
+to its own record of the scene. Cloud is never filtered unless asked for. A
+search with a cloud limit reads only
+the collections whose queryables list `eo:cloud_cover`, and its result names
+the satellites it left out and, per satellite, the date its values start.
+ISRO's sensors have no cloud value. Until the STAC API's queryables list
+`eo:cloud_cover`, the agent says cloud cover is not recorded, as before.
 
 The agent never downloads: for data it returns the `bhd` commands the user
 runs on their own machine under their own Bhoonidhi login. Those commands

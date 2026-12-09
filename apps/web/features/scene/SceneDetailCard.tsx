@@ -16,6 +16,29 @@ function resolution(gsd: number | null | undefined): string {
   return typeof gsd === "number" && gsd > 0 ? `${Number(gsd.toFixed(1))} m` : "—"
 }
 
+// What the Cloud line reads for a scene with no cloud value; null leaves the
+// line out.
+const CLOUD_MISSING: string | null = null
+
+// The operator's cloud percentage under the "Cloud (%)" label, at most two
+// decimals as Copernicus Data Space shows it, no trailing zeros: "0", "0.9",
+// "43.4" for a stored 43.4018931589477.
+function cloudCover(value: number | null | undefined): string | null {
+  return typeof value === "number" ? String(Number(value.toFixed(2))) : CLOUD_MISSING
+}
+
+// The operator's short name from the scene's link: "USGS" from the title
+// "USGS record of this scene (...)", else the link's host.
+function operatorName(record: { href: string; title?: string | null }): string {
+  const named = record.title?.match(/^(\S+) record\b/)?.[1]
+  if (named) return named
+  try {
+    return new URL(record.href).hostname
+  } catch {
+    return "Operator"
+  }
+}
+
 // The open card's width; narrower screens cap it.
 export const DETAIL_CARD_WIDTH = 400
 
@@ -130,6 +153,8 @@ export function SceneDetailCard({ scene, onClose, onZoom, steps, onStep }: Props
 function SceneBody({ scene, onClose, onZoom, steps }: Omit<Props, "onStep">) {
   const availability = scene.availability ? AVAILABILITY[scene.availability] : null
   const stacItemUrl = useStacItemUrl(scene)
+  const cloud = cloudCover(scene.cloud_cover)
+  const record = scene.operator_record
   // Only a Ready scene has download steps; the others come from the portal.
   const ready = isReady(scene)
   // Which copy button last succeeded, shown as a tick for a moment.
@@ -224,6 +249,30 @@ function SceneBody({ scene, onClose, onZoom, steps }: Omit<Props, "onStep">) {
           </dd>
           <dt className="text-fg-faint">Resolution</dt>
           <dd className="font-mono">{resolution(scene.gsd_m)}</dd>
+          {cloud && (
+            <>
+              <dt className="text-fg-faint">Cloud (%)</dt>
+              <dd className="flex min-w-0 items-baseline gap-1.5">
+                <span className="font-mono">{cloud}</span>
+                {record && typeof scene.cloud_cover === "number" && (
+                  <a
+                    href={record.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={record.title ?? "The operator's record of this scene"}
+                    className={
+                      "inline-flex min-w-0 items-center gap-0.5 truncate " +
+                      "text-fg-faint underline underline-offset-2 hover:text-action " +
+                      "focus-visible:outline-2 focus-visible:outline-focus-ring"
+                    }
+                  >
+                    {operatorName(record)}
+                    <IconExternalLink size={10} className="shrink-0" aria-hidden />
+                  </a>
+                )}
+              </dd>
+            </>
+          )}
           <dt className="text-fg-faint">Platform</dt>
           <dd className="truncate">
             {[scene.satellite, scene.sensor].filter(Boolean).join(" / ") || "—"}
